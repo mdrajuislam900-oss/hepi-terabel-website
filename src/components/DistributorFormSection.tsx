@@ -17,6 +17,7 @@ import { APPLICATION_LIMITS } from '../config/appConfig';
 import {
   DistributorApplicationInput,
   DistributorStatusResult,
+  DuplicateApplicationError,
   NormalizedApplicationStatus,
   submitDistributorApplication,
   trackApplicationStatus,
@@ -82,6 +83,7 @@ export function DistributorFormSection() {
   const [submittedRef, setSubmittedRef] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
+  const [duplicatePhoneError, setDuplicatePhoneError] = useState(false);
   const [imageFailed, setImageFailed] = useState(false);
 
   // Tracker state
@@ -101,11 +103,13 @@ export function DistributorFormSection() {
       setFieldErrors((prev) => ({ ...prev, [field]: undefined }));
     }
     if (submitError) setSubmitError(null);
+    if (duplicatePhoneError) setDuplicatePhoneError(false);
   };
 
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     setSubmitError(null);
+    setDuplicatePhoneError(false);
 
     const errors = validateDistributorInput(form);
     if (Object.keys(errors).length > 0) {
@@ -122,10 +126,15 @@ export function DistributorFormSection() {
       setForm(INITIAL_FORM);
       setFieldErrors({});
     } catch (error) {
-      console.error('Failed to submit distributor application:', error);
-      setSubmitError(
-        'We could not submit your application right now. Please check your connection and try again.',
-      );
+      if (error instanceof DuplicateApplicationError) {
+        setDuplicatePhoneError(true);
+        setSubmitError('Already applied with this mobile number or email address.');
+      } else {
+        console.error('Failed to submit distributor application:', error);
+        setSubmitError(
+          'We could not submit your application right now. Please check your connection and try again.',
+        );
+      }
     } finally {
       setSubmitting(false);
     }
@@ -375,10 +384,32 @@ export function DistributorFormSection() {
                     {submitError && (
                       <div
                         role="alert"
-                        className="flex items-start gap-2.5 p-4 rounded-xl bg-red-50 border border-red-200 text-red-900 text-sm"
+                        className="p-4 rounded-xl bg-red-50 border border-red-200 text-red-900 text-sm space-y-3"
                       >
-                        <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-red-700" />
-                        <span>{submitError}</span>
+                        <div className="flex items-start gap-2.5">
+                          <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-red-700" />
+                          <div className="space-y-1">
+                            <p className="font-bold">{submitError}</p>
+                            {duplicatePhoneError && (
+                              <p className="text-xs text-red-800">
+                                Use your Reference Number in the Track Application Status tab to check your approval status.
+                              </p>
+                            )}
+                          </div>
+                        </div>
+                        {duplicatePhoneError && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setActiveTab('track');
+                              setTrackError(null);
+                            }}
+                            className="inline-flex items-center justify-center gap-2 px-4 py-2 rounded-lg bg-[#111111] hover:bg-neutral-800 text-[#FFD600] text-xs font-bold transition-colors cursor-pointer"
+                          >
+                            <Search className="w-3.5 h-3.5" />
+                            Track Application Status
+                          </button>
+                        )}
                       </div>
                     )}
 

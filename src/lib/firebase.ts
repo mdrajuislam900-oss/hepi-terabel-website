@@ -25,6 +25,24 @@ export const storage = getStorage(app);
 
 export const DISTRIBUTOR_COLLECTION = 'distributor_applications';
 export const DISTRIBUTOR_STATUS_COLLECTION = 'distributor_status';
+export const DISTRIBUTOR_PHONES_COLLECTION = 'distributor_phones';
+export const DISTRIBUTOR_EMAILS_COLLECTION = 'distributor_emails';
+
+export class DuplicateApplicationError extends Error {
+  constructor() {
+    super('Already applied with this mobile number or email address.');
+    this.name = 'DuplicateApplicationError';
+  }
+}
+
+export function toSafeEmailKey(rawEmail: string): string {
+  return rawEmail
+    .trim()
+    .toLowerCase()
+    .replace(/@/g, '_at_')
+    .replace(/\./g, ',')
+    .replace(/[^a-z0-9_,+-]/g, '_');
+}
 
 export enum OperationType {
   CREATE = 'create',
@@ -261,9 +279,13 @@ export async function submitDistributorApplication(
   const cityArea = raw.cityArea.trim().slice(0, APPLICATION_LIMITS.cityAreaMax);
   const businessExperience = raw.businessExperience.trim().slice(0, APPLICATION_LIMITS.businessExperienceMax);
 
+  const safeEmailKey = toSafeEmailKey(email);
+
   const batch = writeBatch(db);
   const appRef = doc(db, DISTRIBUTOR_COLLECTION, referenceNumber);
   const statusRef = doc(db, DISTRIBUTOR_STATUS_COLLECTION, referenceNumber);
+  const phoneRef = doc(db, DISTRIBUTOR_PHONES_COLLECTION, mobileNumber);
+  const emailRef = doc(db, DISTRIBUTOR_EMAILS_COLLECTION, safeEmailKey);
 
   batch.set(appRef, {
     referenceNumber,
@@ -287,10 +309,29 @@ export async function submitDistributorApplication(
     updatedAt: serverTimestamp(),
   });
 
+  batch.set(phoneRef, {
+    referenceNumber,
+    createdAt: serverTimestamp(),
+  });
+
+  batch.set(emailRef, {
+    referenceNumber,
+    createdAt: serverTimestamp(),
+  });
+
   try {
     await batch.commit();
     return { referenceNumber };
   } catch (error) {
+    const code =
+      typeof error === 'object' && error !== null && 'code' in error
+        ? String((error as { code: unknown }).code)
+        : '';
+    const message = error instanceof Error ? error.message.toLowerCase() : String(error).toLowerCase();
+    // Atomic rule denies overwrite when distributor_phones/{mobileNumber} or distributor_emails/{safeEmailKey} already exists
+    if (code === 'permission-denied' || message.includes('permission-denied') || message.includes('insufficient permissions')) {
+      throw new DuplicateApplicationError();
+    }
     handleFirestoreError(error, OperationType.WRITE, `${DISTRIBUTOR_COLLECTION}/${referenceNumber}`);
   }
 }

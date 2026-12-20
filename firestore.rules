@@ -15,6 +15,18 @@ service cloud.firestore {
       return ref is string && ref.size() == 13 && ref.matches('^HT-DIST-[0-9]{5}$');
     }
 
+    function isValidPhone(phone) {
+      return phone is string && phone.size() == 10 && phone.matches('^[0-9]{10}$');
+    }
+
+    function isValidEmailKey(emailKey) {
+      return emailKey is string && emailKey.size() >= 5 && emailKey.size() <= 180 && emailKey.matches('^[a-z0-9_,+\\-]+$');
+    }
+
+    function toSafeEmailKey(email) {
+      return email.lower().replace('@', '_at_').replace('\\.', ',').replace('[^a-z0-9_,+\\-]', '_');
+    }
+
     function incoming() {
       return request.resource.data;
     }
@@ -75,9 +87,7 @@ service cloud.firestore {
         && data.fullName is string
         && data.fullName.size() >= 2
         && data.fullName.size() <= 100
-        && data.mobileNumber is string
-        && data.mobileNumber.size() == 10
-        && data.mobileNumber.matches('^[0-9]{10}$')
+        && isValidPhone(data.mobileNumber)
         && data.email is string
         && data.email.size() >= 5
         && data.email.size() <= 150
@@ -144,6 +154,11 @@ service cloud.firestore {
       return data.keys().hasAll(allowedKeys) && data.keys().hasOnly(allowedKeys);
     }
 
+    function hasExactLookupKeys(data) {
+      let allowedKeys = ['referenceNumber', 'createdAt'];
+      return data.keys().hasAll(allowedKeys) && data.keys().hasOnly(allowedKeys);
+    }
+
     // Read-only connectivity probe doc (contains no PII or sensitive data)
     match /test/connection {
       allow get: if true;
@@ -156,6 +171,38 @@ service cloud.firestore {
       allow list, create, update, delete: if false;
     }
 
+    // Uniqueness lock keyed by normalized 10-digit mobile number (blocks duplicates atomically; zero public enumeration)
+    match /distributor_phones/{mobileNumber} {
+      allow get: if isValidPhone(mobileNumber) && isAdmin();
+      allow list: if false;
+
+      allow create: if isValidPhone(mobileNumber)
+        && hasExactLookupKeys(incoming())
+        && isValidRefNumber(incoming().referenceNumber)
+        && incoming().createdAt == request.time
+        && existsAfter(/databases/$(database)/documents/distributor_applications/$(incoming().referenceNumber))
+        && getAfter(/databases/$(database)/documents/distributor_applications/$(incoming().referenceNumber)).data.mobileNumber == mobileNumber;
+
+      allow update: if false;
+      allow delete: if isValidPhone(mobileNumber) && isAdmin();
+    }
+
+    // Uniqueness lock keyed by safe normalized email address (blocks duplicates atomically; zero public enumeration)
+    match /distributor_emails/{safeEmailKey} {
+      allow get: if isValidEmailKey(safeEmailKey) && isAdmin();
+      allow list: if false;
+
+      allow create: if isValidEmailKey(safeEmailKey)
+        && hasExactLookupKeys(incoming())
+        && isValidRefNumber(incoming().referenceNumber)
+        && incoming().createdAt == request.time
+        && existsAfter(/databases/$(database)/documents/distributor_applications/$(incoming().referenceNumber))
+        && toSafeEmailKey(getAfter(/databases/$(database)/documents/distributor_applications/$(incoming().referenceNumber)).data.email) == safeEmailKey;
+
+      allow update: if false;
+      allow delete: if isValidEmailKey(safeEmailKey) && isAdmin();
+    }
+
     // Distributor Applications — PII and KYC URLs strictly isolated to verified admins
     match /distributor_applications/{referenceNumber} {
       allow create: if isValidRefNumber(referenceNumber)
@@ -166,7 +213,11 @@ service cloud.firestore {
         && incoming().source == 'landing_page'
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
-        && existsAfter(/databases/$(database)/documents/distributor_status/$(referenceNumber));
+        && existsAfter(/databases/$(database)/documents/distributor_status/$(referenceNumber))
+        && existsAfter(/databases/$(database)/documents/distributor_phones/$(incoming().mobileNumber))
+        && getAfter(/databases/$(database)/documents/distributor_phones/$(incoming().mobileNumber)).data.referenceNumber == referenceNumber
+        && existsAfter(/databases/$(database)/documents/distributor_emails/$(toSafeEmailKey(incoming().email)))
+        && getAfter(/databases/$(database)/documents/distributor_emails/$(toSafeEmailKey(incoming().email))).data.referenceNumber == referenceNumber;
 
       allow get: if isValidRefNumber(referenceNumber) && isAdmin();
       allow list: if isAdmin();
