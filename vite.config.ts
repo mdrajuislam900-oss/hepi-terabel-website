@@ -39,7 +39,6 @@ export default defineConfig(() => {
         'firebase/app',
         'firebase/auth',
         'firebase/database',
-        'firebase/storage',
       ],
     },
     resolve: {

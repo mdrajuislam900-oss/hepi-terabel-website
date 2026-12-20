@@ -13,19 +13,12 @@ import {
   set as rtdbSet,
   update as rtdbUpdate,
 } from 'firebase/database';
-import {
-  getDownloadURL,
-  getStorage,
-  ref as storageRef,
-  uploadBytesResumable,
-} from 'firebase/storage';
 import firebaseConfig from '../../firebase-applet-config.json';
 import { APP_CONFIG, APPLICATION_LIMITS, KYC_UPLOAD_LIMITS } from '../config/appConfig';
 
 const app = initializeApp(firebaseConfig);
 export const rtdb = getDatabase(app, APP_CONFIG.realtimeDatabaseUrl);
 export const auth = getAuth(app);
-export const storage = getStorage(app);
 
 export const DISTRIBUTOR_COLLECTION = 'distributor_applications';
 export const DISTRIBUTOR_STATUS_COLLECTION = 'distributor_status';
@@ -88,13 +81,17 @@ export interface DistributorStatusResult {
   updatedAt: Date | null;
 }
 
-export type KycDocSlot = 'aadhaar' | 'pan' | 'voter' | 'education';
+export type KycDocSlot = 'aadhaar' | 'pan' | 'voterId';
 
-export interface KycFilesMap {
-  aadhaar: File;
-  pan: File;
-  voter: File;
-  education: File;
+export interface KycDocumentsPayload {
+  aadhaar: string;
+  pan: string;
+  voterId: string;
+}
+
+export interface CompressedKycImage {
+  dataUrl: string;
+  approxBytes: number;
 }
 
 function formatFirebaseError(error: unknown): { code: string; message: string } {
@@ -210,57 +207,85 @@ export function validateDistributorInput(
 }
 
 export function validateKycFile(file: File | null): string | null {
-  if (!file) return 'Please select a file to upload.';
+  if (!file) return 'Please select an image file.';
   if (!(KYC_UPLOAD_LIMITS.acceptedMimeTypes as readonly string[]).includes(file.type)) {
-    return 'Only JPG, PNG, or PDF files are accepted.';
+    return 'Please select a valid image (JPG, PNG, or WebP).';
   }
   if (file.size > KYC_UPLOAD_LIMITS.maxFileSizeBytes) {
-    return 'File size must be 5 MB or smaller.';
+    return 'Original image size must be 10 MB or smaller.';
   }
   return null;
 }
 
-function fileExtensionForMime(mimeType: string): string {
-  if (mimeType === 'image/png') return 'png';
-  if (mimeType === 'application/pdf') return 'pdf';
-  return 'jpg';
+function estimateDataUrlBytes(dataUrl: string): number {
+  const commaIdx = dataUrl.indexOf(',');
+  const base64Length = commaIdx >= 0 ? dataUrl.length - commaIdx - 1 : dataUrl.length;
+  return Math.ceil((base64Length * 3) / 4);
 }
 
-function uploadSingleKycFile(
-  referenceNumber: string,
-  slot: KycDocSlot,
-  file: File,
-  onProgress: (fraction: number) => void,
-): Promise<string> {
-  const ext = fileExtensionForMime(file.type);
-  const storagePath = `distributor_kyc/${referenceNumber}/${slot}.${ext}`;
-  const fileRef = storageRef(storage, storagePath);
-
+function loadImageElement(objectUrl: string): Promise<HTMLImageElement> {
   return new Promise((resolve, reject) => {
-    const task = uploadBytesResumable(fileRef, file, {
-      contentType: file.type,
-    });
-
-    task.on(
-      'state_changed',
-      (snapshot) => {
-        if (snapshot.totalBytes > 0) {
-          onProgress(snapshot.bytesTransferred / snapshot.totalBytes);
-        }
-      },
-      (error) => {
-        reject(error);
-      },
-      async () => {
-        try {
-          const url = await getDownloadURL(task.snapshot.ref);
-          resolve(url);
-        } catch (err) {
-          reject(err);
-        }
-      },
-    );
+    const img = new Image();
+    img.onload = () => resolve(img);
+    img.onerror = () => reject(new Error('Could not read the selected image file.'));
+    img.src = objectUrl;
   });
+}
+
+export async function compressImageToBase64(file: File): Promise<CompressedKycImage> {
+  const objectUrl = URL.createObjectURL(file);
+  try {
+    const img = await loadImageElement(objectUrl);
+    const naturalWidth = img.naturalWidth || img.width;
+    const naturalHeight = img.naturalHeight || img.height;
+
+    if (!naturalWidth || !naturalHeight) {
+      throw new Error('Selected image has invalid dimensions.');
+    }
+
+    const attempts: { maxWidth: number; quality: number }[] = [
+      { maxWidth: KYC_UPLOAD_LIMITS.maxWidthPx, quality: KYC_UPLOAD_LIMITS.initialJpegQuality },
+      { maxWidth: KYC_UPLOAD_LIMITS.maxWidthPx, quality: 0.5 },
+      { maxWidth: KYC_UPLOAD_LIMITS.maxWidthPx, quality: 0.4 },
+      { maxWidth: 640, quality: 0.45 },
+      { maxWidth: 640, quality: 0.35 },
+      { maxWidth: 520, quality: 0.35 },
+    ];
+
+    const canvas = document.createElement('canvas');
+    const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      throw new Error('Canvas image compression is not supported in this browser.');
+    }
+
+    let lastDataUrl = '';
+    let lastBytes = 0;
+
+    for (const attempt of attempts) {
+      const scale = naturalWidth > attempt.maxWidth ? attempt.maxWidth / naturalWidth : 1;
+      const targetWidth = Math.max(1, Math.round(naturalWidth * scale));
+      const targetHeight = Math.max(1, Math.round(naturalHeight * scale));
+
+      canvas.width = targetWidth;
+      canvas.height = targetHeight;
+
+      // White background prevents transparent PNG regions from turning black in JPEG output
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillRect(0, 0, targetWidth, targetHeight);
+      ctx.drawImage(img, 0, 0, targetWidth, targetHeight);
+
+      lastDataUrl = canvas.toDataURL('image/jpeg', attempt.quality);
+      lastBytes = estimateDataUrlBytes(lastDataUrl);
+
+      if (lastBytes <= KYC_UPLOAD_LIMITS.targetMaxBytes) {
+        return { dataUrl: lastDataUrl, approxBytes: lastBytes };
+      }
+    }
+
+    return { dataUrl: lastDataUrl, approxBytes: lastBytes };
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
 }
 
 export async function submitDistributorApplication(
@@ -445,48 +470,27 @@ export async function trackApplicationStatus(
 
 export async function uploadDistributorKycDocuments(
   rawReferenceNumber: string,
-  files: KycFilesMap,
-  onProgress?: (overallPercent: number) => void,
+  documents: KycDocumentsPayload,
 ): Promise<void> {
   const referenceId = rawReferenceNumber.trim().toUpperCase();
   if (!APPLICATION_LIMITS.referenceNumberPattern.test(referenceId)) {
     throw new Error('Invalid reference number.');
   }
 
-  const progressBySlot: Record<KycDocSlot, number> = {
-    aadhaar: 0,
-    pan: 0,
-    voter: 0,
-    education: 0,
-  };
-
-  const emitProgress = (slot: KycDocSlot, fraction: number) => {
-    progressBySlot[slot] = fraction;
-    if (onProgress) {
-      const total =
-        (progressBySlot.aadhaar +
-          progressBySlot.pan +
-          progressBySlot.voter +
-          progressBySlot.education) /
-        4;
-      onProgress(Math.min(100, Math.round(total * 100)));
-    }
-  };
-
-  const [aadhaarUrl, panUrl, voterUrl, educationUrl] = await Promise.all([
-    uploadSingleKycFile(referenceId, 'aadhaar', files.aadhaar, (f) => emitProgress('aadhaar', f)),
-    uploadSingleKycFile(referenceId, 'pan', files.pan, (f) => emitProgress('pan', f)),
-    uploadSingleKycFile(referenceId, 'voter', files.voter, (f) => emitProgress('voter', f)),
-    uploadSingleKycFile(referenceId, 'education', files.education, (f) => emitProgress('education', f)),
-  ]);
+  if (
+    !documents.aadhaar.startsWith('data:image/') ||
+    !documents.pan.startsWith('data:image/') ||
+    !documents.voterId.startsWith('data:image/')
+  ) {
+    throw new Error('All three KYC images (Aadhaar, PAN, and Voter ID) are required.');
+  }
 
   const timestamp = rtdbServerTimestamp();
   const updates: Record<string, unknown> = {
     [`${DISTRIBUTOR_COLLECTION}/${referenceId}/documents`]: {
-      aadhaarUrl,
-      panUrl,
-      voterUrl,
-      educationUrl,
+      aadhaar: documents.aadhaar,
+      pan: documents.pan,
+      voterId: documents.voterId,
       uploadedAt: timestamp,
     },
     [`${DISTRIBUTOR_COLLECTION}/${referenceId}/kycStatus`]: 'Submitted',

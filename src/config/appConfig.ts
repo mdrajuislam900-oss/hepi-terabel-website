@@ -40,7 +40,10 @@ export const APPLICATION_LIMITS = {
 } as const;
 
 export const KYC_UPLOAD_LIMITS = {
-  maxFileSizeBytes: 5 * 1024 * 1024, // 5 MB
-  acceptedMimeTypes: ['image/jpeg', 'image/png', 'application/pdf'],
-  acceptAttr: '.jpg,.jpeg,.png,.pdf,image/jpeg,image/png,application/pdf',
+  maxFileSizeBytes: 10 * 1024 * 1024, // 10 MB raw image before compression
+  targetMaxBytes: 150 * 1024, // ~150 KB compressed JPEG target
+  maxWidthPx: 800,
+  initialJpegQuality: 0.6,
+  acceptedMimeTypes: ['image/jpeg', 'image/png', 'image/webp'],
+  acceptAttr: 'image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp',
 } as const;

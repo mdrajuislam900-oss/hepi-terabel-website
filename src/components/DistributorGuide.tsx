@@ -27,7 +27,7 @@ const DISTRIBUTOR_STEPS = [
     number: '04',
     title: 'Upload KYC Documents',
     description:
-      'Once your application is Approved, the upload section will unlock. Upload clear photos/PDFs of your Aadhaar Card, PAN Card, Voter ID, and Highest Education Certificate.',
+      'Once your application is Approved, the upload section will unlock. Upload clear photos of your Aadhaar Card, PAN Card, and Voter ID Card — compressed automatically for fast submission.',
     icon: ShieldCheck,
   },
   {

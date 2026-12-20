@@ -1,9 +1,9 @@
-import { AlertCircle, CheckCircle2, FileCheck2, Loader2, Trash2, UploadCloud } from 'lucide-react';
+import { AlertCircle, CheckCircle2, Loader2, Trash2, UploadCloud } from 'lucide-react';
 import { ChangeEvent, FormEvent, useState } from 'react';
 import { KYC_UPLOAD_LIMITS } from '../config/appConfig';
 import {
-  KycDocSlot,
-  KycFilesMap,
+  compressImageToBase64,
+  type KycDocSlot,
   uploadDistributorKycDocuments,
   validateKycFile,
 } from '../lib/firebase';
@@ -13,26 +13,27 @@ interface KycUploadFormProps {
   onSuccess: () => void;
 }
 
+interface PreparedDoc {
+  fileName: string;
+  dataUrl: string;
+  approxBytes: number;
+}
+
 const DOC_FIELDS: { id: KycDocSlot; label: string; hint: string }[] = [
   {
     id: 'aadhaar',
     label: 'Aadhaar Card (Front & Back)',
-    hint: 'Combined image (JPG/PNG) or PDF showing both sides',
+    hint: 'Clear photo (JPG, PNG, or WebP) showing both sides',
   },
   {
     id: 'pan',
     label: 'PAN Card',
-    hint: 'Clear front photo (JPG/PNG) or PDF',
+    hint: 'Clear front photo (JPG, PNG, or WebP)',
   },
   {
-    id: 'voter',
+    id: 'voterId',
     label: 'Voter ID Card',
-    hint: 'Clear image (JPG/PNG) or PDF',
-  },
-  {
-    id: 'education',
-    label: 'Highest Education Certificate',
-    hint: 'Marksheet or certificate (JPG/PNG or PDF)',
+    hint: 'Clear photo (JPG, PNG, or WebP)',
   },
 ];
 
@@ -44,13 +45,15 @@ function formatFileSize(bytes: number): string {
 }
 
 export function KycUploadForm({ referenceNumber, onSuccess }: KycUploadFormProps) {
-  const [files, setFiles] = useState<Partial<KycFilesMap>>({});
+  const [docs, setDocs] = useState<Partial<Record<KycDocSlot, PreparedDoc>>>({});
+  const [compressing, setCompressing] = useState<Partial<Record<KycDocSlot, boolean>>>({});
   const [errors, setErrors] = useState<Partial<Record<KycDocSlot, string>>>({});
   const [uploading, setUploading] = useState(false);
-  const [progress, setProgress] = useState(0);
   const [submitError, setSubmitError] = useState<string | null>(null);
 
-  const handleFileChange = (slot: KycDocSlot, event: ChangeEvent<HTMLInputElement>) => {
+  const isAnyCompressing = Object.values(compressing).some(Boolean);
+
+  const handleFileChange = async (slot: KycDocSlot, event: ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0] ?? null;
     if (!file) return;
 
@@ -61,13 +64,32 @@ export function KycUploadForm({ referenceNumber, onSuccess }: KycUploadFormProps
       return;
     }
 
-    setFiles((prev) => ({ ...prev, [slot]: file }));
     setErrors((prev) => ({ ...prev, [slot]: undefined }));
     setSubmitError(null);
+    setCompressing((prev) => ({ ...prev, [slot]: true }));
+
+    try {
+      const compressed = await compressImageToBase64(file);
+      setDocs((prev) => ({
+        ...prev,
+        [slot]: {
+          fileName: file.name,
+          dataUrl: compressed.dataUrl,
+          approxBytes: compressed.approxBytes,
+        },
+      }));
+    } catch (error) {
+      console.error('KYC image compression failed:', error);
+      const reason = error instanceof Error ? error.message : 'Could not process this image.';
+      setErrors((prev) => ({ ...prev, [slot]: reason }));
+      event.target.value = '';
+    } finally {
+      setCompressing((prev) => ({ ...prev, [slot]: false }));
+    }
   };
 
   const handleRemoveFile = (slot: KycDocSlot) => {
-    setFiles((prev) => {
+    setDocs((prev) => {
       const next = { ...prev };
       delete next[slot];
       return next;
@@ -81,8 +103,9 @@ export function KycUploadForm({ referenceNumber, onSuccess }: KycUploadFormProps
 
     const nextErrors: Partial<Record<KycDocSlot, string>> = {};
     for (const field of DOC_FIELDS) {
-      const err = validateKycFile(files[field.id] ?? null);
-      if (err) nextErrors[field.id] = err;
+      if (!docs[field.id]?.dataUrl) {
+        nextErrors[field.id] = `Please select your ${field.label} image.`;
+      }
     }
 
     if (Object.keys(nextErrors).length > 0) {
@@ -91,24 +114,17 @@ export function KycUploadForm({ referenceNumber, onSuccess }: KycUploadFormProps
     }
 
     setUploading(true);
-    setProgress(5);
     try {
-      await uploadDistributorKycDocuments(
-        referenceNumber,
-        {
-          aadhaar: files.aadhaar!,
-          pan: files.pan!,
-          voter: files.voter!,
-          education: files.education!,
-        },
-        (pct) => setProgress(pct),
-      );
+      await uploadDistributorKycDocuments(referenceNumber, {
+        aadhaar: docs.aadhaar!.dataUrl,
+        pan: docs.pan!.dataUrl,
+        voterId: docs.voterId!.dataUrl,
+      });
       onSuccess();
     } catch (error) {
-      console.error('KYC upload failed:', error);
-      setSubmitError(
-        'Could not upload your documents right now. Please ensure Firebase Storage is enabled for this project and try again.',
-      );
+      console.error('KYC document save failed:', error);
+      const reason = error instanceof Error ? error.message : String(error);
+      setSubmitError(`Could not save your KYC documents: ${reason}`);
     } finally {
       setUploading(false);
     }
@@ -125,7 +141,7 @@ export function KycUploadForm({ referenceNumber, onSuccess }: KycUploadFormProps
           Upload Required KYC Documents
         </h5>
         <p className="text-xs text-neutral-600">
-          Accepted formats: JPG, PNG, or PDF (max 5 MB each). Files are stored securely for team verification only.
+          Select JPG, PNG, or WebP photos. Each image is automatically resized and compressed in your browser (under ~150 KB) for fast submission.
         </p>
       </div>
 
@@ -141,7 +157,8 @@ export function KycUploadForm({ referenceNumber, onSuccess }: KycUploadFormProps
 
       <div className="space-y-3.5">
         {DOC_FIELDS.map((field) => {
-          const selectedFile = files[field.id];
+          const prepared = docs[field.id];
+          const busy = Boolean(compressing[field.id]);
           const error = errors[field.id];
           const inputId = `kyc_${field.id}`;
 
@@ -151,7 +168,7 @@ export function KycUploadForm({ referenceNumber, onSuccess }: KycUploadFormProps
                 <label htmlFor={inputId} className="text-sm font-semibold text-[#111111]">
                   {field.label} <span className="text-red-600">*</span>
                 </label>
-                {selectedFile && (
+                {prepared && !busy && (
                   <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700">
                     <CheckCircle2 className="w-3.5 h-3.5" />
                     Ready
@@ -159,14 +176,23 @@ export function KycUploadForm({ referenceNumber, onSuccess }: KycUploadFormProps
                 )}
               </div>
 
-              {selectedFile ? (
+              {busy ? (
+                <div className="flex items-center gap-3 px-4 py-3.5 rounded-xl bg-[#FFF9D6] border border-[#FFD600] text-xs font-semibold text-[#111111]">
+                  <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+                  <span>Compressing image for fast upload...</span>
+                </div>
+              ) : prepared ? (
                 <div className="flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl bg-emerald-50 border border-emerald-200">
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    <FileCheck2 className="w-4 h-4 text-emerald-700 shrink-0" />
+                  <div className="flex items-center gap-3 min-w-0">
+                    <img
+                      src={prepared.dataUrl}
+                      alt={`${field.label} preview`}
+                      className="w-11 h-11 rounded-lg object-cover border border-emerald-200 bg-white shrink-0"
+                    />
                     <div className="min-w-0">
-                      <p className="text-xs font-semibold text-neutral-900 truncate">{selectedFile.name}</p>
-                      <p className="text-[11px] text-neutral-600 tabular-nums">
-                        {formatFileSize(selectedFile.size)}
+                      <p className="text-xs font-semibold text-neutral-900 truncate">{prepared.fileName}</p>
+                      <p className="text-[11px] text-emerald-800 font-medium tabular-nums">
+                        Compressed · {formatFileSize(prepared.approxBytes)}
                       </p>
                     </div>
                   </div>
@@ -191,7 +217,7 @@ export function KycUploadForm({ referenceNumber, onSuccess }: KycUploadFormProps
                 >
                   <UploadCloud className="w-5 h-5 text-[#111111] shrink-0" />
                   <div className="min-w-0 flex-1">
-                    <p className="text-xs font-bold text-[#111111]">Choose file</p>
+                    <p className="text-xs font-bold text-[#111111]">Choose image</p>
                     <p className="text-[11px] text-neutral-500 truncate">{field.hint}</p>
                   </div>
                   <input
@@ -199,7 +225,7 @@ export function KycUploadForm({ referenceNumber, onSuccess }: KycUploadFormProps
                     type="file"
                     accept={KYC_UPLOAD_LIMITS.acceptAttr}
                     disabled={uploading}
-                    onChange={(e) => handleFileChange(field.id, e)}
+                    onChange={(e) => void handleFileChange(field.id, e)}
                     className="sr-only"
                   />
                 </label>
@@ -211,30 +237,15 @@ export function KycUploadForm({ referenceNumber, onSuccess }: KycUploadFormProps
         })}
       </div>
 
-      {uploading && (
-        <div className="space-y-1.5" role="status" aria-live="polite">
-          <div className="flex items-center justify-between text-xs font-semibold text-[#111111]">
-            <span>Uploading documents securely...</span>
-            <span className="tabular-nums">{progress}%</span>
-          </div>
-          <div className="w-full h-2.5 rounded-full bg-[#EAEAE2] overflow-hidden">
-            <div
-              className="h-full bg-[#FFD600] transition-all duration-200"
-              style={{ width: `${progress}%` }}
-            />
-          </div>
-        </div>
-      )}
-
       <button
         type="submit"
-        disabled={uploading}
+        disabled={uploading || isAnyCompressing}
         className="w-full py-3.5 px-6 rounded-xl bg-[#FFD600] hover:bg-[#F2C900] active:scale-[0.99] disabled:opacity-70 disabled:cursor-not-allowed text-[#111111] font-extrabold text-sm inline-flex items-center justify-center gap-2 transition-all cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-[#111111]"
       >
         {uploading ? (
           <>
             <Loader2 className="w-4 h-4 animate-spin" />
-            Uploading KYC Documents...
+            Saving KYC Documents...
           </>
         ) : (
           <>
