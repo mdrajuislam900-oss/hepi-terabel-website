@@ -4,7 +4,7 @@
  */
 
 import { ArrowDownRight, Download } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { DistributorFormSection } from './components/DistributorFormSection';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { Footer } from './components/Footer';
@@ -14,13 +14,32 @@ import { DownloadApkModal, PrivacyPolicyModal } from './components/Modals';
 import { PhoneMockup } from './components/PhoneMockup';
 import { ServicesSection } from './components/ServicesSection';
 import { APP_CONFIG } from './config/appConfig';
+import {
+  incrementDownloadCount,
+  type LiveAppStats,
+  subscribeToLiveAppStats,
+} from './lib/firebase';
 
 type ActiveModal = 'download' | 'privacy' | null;
 
+const INITIAL_LIVE_STATS: LiveAppStats = {
+  downloads: null,
+  totalUsers: null,
+  ratingAverage: null,
+  ratingCount: 0,
+};
+
 export default function App() {
   const [activeModal, setActiveModal] = useState<ActiveModal>(null);
+  const [liveStats, setLiveStats] = useState<LiveAppStats>(INITIAL_LIVE_STATS);
+
+  useEffect(() => {
+    const unsubscribe = subscribeToLiveAppStats(setLiveStats);
+    return unsubscribe;
+  }, []);
 
   const handleDownloadClick = () => {
+    void incrementDownloadCount();
     const directUrl = APP_CONFIG.apkDownloadUrl.trim();
     if (directUrl) {
       const link = document.createElement('a');
@@ -91,6 +110,15 @@ export default function App() {
                     <span>Verified Captains</span>
                     <span aria-hidden="true">·</span>
                     <span>Across all of West Bengal</span>
+                    {liveStats.downloads !== null && (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span className="font-semibold text-[#111111] tabular-nums">
+                          {liveStats.downloads.toLocaleString('en-IN')}{' '}
+                          {liveStats.downloads === 1 ? 'download' : 'downloads'}
+                        </span>
+                      </>
+                    )}
                   </div>
                 </div>
 
@@ -103,7 +131,7 @@ export default function App() {
           </section>
 
           <ServicesSection onDownloadClick={handleDownloadClick} />
-          <HowItWorksSection onDownloadClick={handleDownloadClick} />
+          <HowItWorksSection onDownloadClick={handleDownloadClick} liveStats={liveStats} />
           <DistributorFormSection />
         </main>
 

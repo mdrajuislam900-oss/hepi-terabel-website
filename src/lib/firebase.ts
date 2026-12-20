@@ -3,7 +3,9 @@ import { getAuth } from 'firebase/auth';
 import {
   get as rtdbGet,
   getDatabase,
+  onValue,
   ref as dbRef,
+  runTransaction as rtdbRunTransaction,
   serverTimestamp as rtdbServerTimestamp,
   update as rtdbUpdate,
 } from 'firebase/database';
@@ -25,6 +27,18 @@ export const DISTRIBUTOR_COLLECTION = 'distributor_applications';
 export const DISTRIBUTOR_STATUS_COLLECTION = 'distributor_status';
 export const DISTRIBUTOR_PHONES_COLLECTION = 'distributor_phones';
 export const DISTRIBUTOR_EMAILS_COLLECTION = 'distributor_emails';
+export const APP_DOWNLOADS_PATH = 'app_stats/downloads';
+export const APP_TOTAL_USERS_PATH = 'app_stats/total_users';
+export const APP_RATING_PATH = 'app_stats/rating';
+export const USERS_COLLECTION = 'users';
+export const RATINGS_COLLECTION = 'ratings';
+
+export interface LiveAppStats {
+  downloads: number | null;
+  totalUsers: number | null;
+  ratingAverage: number | null;
+  ratingCount: number;
+}
 
 export class DuplicateApplicationError extends Error {
   constructor(message = 'Already applied with this mobile number or email address.') {
@@ -484,4 +498,172 @@ export async function uploadDistributorKycDocuments(
     console.error('RTDB KYC update failed:', { code, message, referenceId, error });
     throw new Error(code ? `[${code}] ${message}` : message);
   }
+}
+
+function toSafeCount(raw: unknown): number | null {
+  if (typeof raw === 'number' && Number.isFinite(raw) && raw >= 0) {
+    return Math.floor(raw);
+  }
+  return null;
+}
+
+function extractRatingScore(raw: unknown): number | null {
+  if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0 && raw <= 5) {
+    return raw;
+  }
+  if (raw && typeof raw === 'object') {
+    const obj = raw as Record<string, unknown>;
+    const candidate = obj.rating ?? obj.stars ?? obj.score ?? obj.value;
+    if (typeof candidate === 'number' && Number.isFinite(candidate) && candidate > 0 && candidate <= 5) {
+      return candidate;
+    }
+  }
+  return null;
+}
+
+function parseAppStatsRating(raw: unknown): { average: number | null; count: number | null } {
+  if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0 && raw <= 5) {
+    return { average: Math.round(raw * 10) / 10, count: null };
+  }
+  if (raw && typeof raw === 'object') {
+    const obj = raw as Record<string, unknown>;
+    const avgCandidate = obj.average ?? obj.avg ?? obj.rating ?? obj.score;
+    const countCandidate = obj.count ?? obj.total ?? obj.totalReviews ?? obj.reviews;
+    const average =
+      typeof avgCandidate === 'number' && Number.isFinite(avgCandidate) && avgCandidate > 0 && avgCandidate <= 5
+        ? Math.round(avgCandidate * 10) / 10
+        : null;
+    const count = toSafeCount(countCandidate);
+    return { average, count };
+  }
+  return { average: null, count: null };
+}
+
+function computeRatingsCollection(raw: unknown): { average: number | null; count: number } {
+  if (!raw || typeof raw !== 'object') {
+    return { average: null, count: 0 };
+  }
+  let sum = 0;
+  let count = 0;
+  for (const entry of Object.values(raw as Record<string, unknown>)) {
+    const score = extractRatingScore(entry);
+    if (score !== null) {
+      sum += score;
+      count += 1;
+    }
+  }
+  if (count === 0) {
+    return { average: null, count: 0 };
+  }
+  return { average: Math.round((sum / count) * 10) / 10, count };
+}
+
+export async function incrementDownloadCount(): Promise<number | null> {
+  try {
+    const result = await rtdbRunTransaction(dbRef(rtdb, APP_DOWNLOADS_PATH), (current) => {
+      const numeric =
+        typeof current === 'number' && Number.isFinite(current) && current >= 0
+          ? Math.floor(current)
+          : 0;
+      return numeric + 1;
+    });
+    const nextVal = result.snapshot.val();
+    return toSafeCount(nextVal);
+  } catch (error) {
+    console.error('RTDB download counter transaction failed:', error);
+    return null;
+  }
+}
+
+export function subscribeToLiveAppStats(onChange: (stats: LiveAppStats) => void): () => void {
+  let downloads: number | null = null;
+  let usersNodeCount: number | null = null;
+  let usersNodeAllowed = true;
+  let fallbackTotalUsers: number | null = null;
+  let statsRating: { average: number | null; count: number | null } = { average: null, count: null };
+  let collectionRating: { average: number | null; count: number } = { average: null, count: 0 };
+
+  const emit = () => {
+    const totalUsers =
+      usersNodeAllowed && usersNodeCount !== null && usersNodeCount > 0
+        ? usersNodeCount
+        : (fallbackTotalUsers ?? (usersNodeAllowed ? usersNodeCount : null));
+
+    const ratingAverage = statsRating.average ?? collectionRating.average;
+    const ratingCount = statsRating.count ?? collectionRating.count;
+
+    onChange({
+      downloads,
+      totalUsers,
+      ratingAverage,
+      ratingCount,
+    });
+  };
+
+  const unsubDownloads = onValue(
+    dbRef(rtdb, APP_DOWNLOADS_PATH),
+    (snapshot) => {
+      downloads = snapshot.exists() ? (toSafeCount(snapshot.val()) ?? 0) : 0;
+      emit();
+    },
+    (error) => {
+      console.error('RTDB downloads listener failed:', error);
+    },
+  );
+
+  const unsubUsers = onValue(
+    dbRef(rtdb, USERS_COLLECTION),
+    (snapshot) => {
+      usersNodeAllowed = true;
+      const val = snapshot.exists() ? snapshot.val() : null;
+      usersNodeCount = val && typeof val === 'object' ? Object.keys(val as Record<string, unknown>).length : 0;
+      emit();
+    },
+    (error) => {
+      usersNodeAllowed = false;
+      console.error('RTDB users count listener failed:', error);
+      emit();
+    },
+  );
+
+  const unsubFallbackUsers = onValue(
+    dbRef(rtdb, APP_TOTAL_USERS_PATH),
+    (snapshot) => {
+      fallbackTotalUsers = snapshot.exists() ? toSafeCount(snapshot.val()) : null;
+      emit();
+    },
+    (error) => {
+      console.error('RTDB fallback total_users listener failed:', error);
+    },
+  );
+
+  const unsubStatsRating = onValue(
+    dbRef(rtdb, APP_RATING_PATH),
+    (snapshot) => {
+      statsRating = snapshot.exists() ? parseAppStatsRating(snapshot.val()) : { average: null, count: null };
+      emit();
+    },
+    (error) => {
+      console.error('RTDB rating listener failed:', error);
+    },
+  );
+
+  const unsubRatingsList = onValue(
+    dbRef(rtdb, RATINGS_COLLECTION),
+    (snapshot) => {
+      collectionRating = snapshot.exists() ? computeRatingsCollection(snapshot.val()) : { average: null, count: 0 };
+      emit();
+    },
+    (error) => {
+      console.error('RTDB ratings list listener failed:', error);
+    },
+  );
+
+  return () => {
+    unsubDownloads();
+    unsubUsers();
+    unsubFallbackUsers();
+    unsubStatsRating();
+    unsubRatingsList();
+  };
 }
