@@ -30,7 +30,8 @@ const INITIAL_FORM: DistributorApplicationInput = {
   fullName: '',
   mobileNumber: '',
   email: '',
-  cityArea: '',
+  city: '',
+  district: '',
   businessExperience: '',
 };
 
@@ -128,7 +129,7 @@ export function DistributorFormSection() {
     } catch (error) {
       if (error instanceof DuplicateApplicationError) {
         setDuplicatePhoneError(true);
-        setSubmitError('Already applied with this mobile number or email address.');
+        setSubmitError(error.message);
       } else {
         const reason = error instanceof Error ? error.message : String(error);
         console.error('Failed to submit distributor application:', error);
@@ -494,27 +495,50 @@ export function DistributorFormSection() {
                       </div>
 
                       <div>
-                        <label htmlFor="cityArea" className="block text-sm font-semibold text-[#111111] mb-1.5">
-                          City / Area / District <span className="text-red-600">*</span>
+                        <label htmlFor="district" className="block text-sm font-semibold text-[#111111] mb-1.5">
+                          District <span className="text-red-600">*</span>
                         </label>
                         <input
-                          id="cityArea"
-                          name="cityArea"
+                          id="district"
+                          name="district"
                           type="text"
                           required
-                          maxLength={APPLICATION_LIMITS.cityAreaMax}
-                          value={form.cityArea}
-                          onChange={(e) => handleChange('cityArea', e.target.value)}
-                          placeholder="e.g., Any city, town, block, or district in West Bengal"
-                          aria-invalid={Boolean(fieldErrors.cityArea)}
+                          maxLength={APPLICATION_LIMITS.districtMax}
+                          value={form.district}
+                          onChange={(e) => handleChange('district', e.target.value)}
+                          placeholder="Any district in West Bengal"
+                          aria-invalid={Boolean(fieldErrors.district)}
                           className={`w-full px-4 py-3 rounded-xl bg-white border text-sm text-[#111111] placeholder:text-neutral-400 transition-colors focus:outline-none focus:ring-2 focus:ring-[#111111] ${
-                            fieldErrors.cityArea ? 'border-red-500' : 'border-[#D9D9D2]'
+                            fieldErrors.district ? 'border-red-500' : 'border-[#D9D9D2]'
                           }`}
                         />
-                        {fieldErrors.cityArea && (
-                          <p className="mt-1.5 text-xs font-medium text-red-700">{fieldErrors.cityArea}</p>
+                        {fieldErrors.district && (
+                          <p className="mt-1.5 text-xs font-medium text-red-700">{fieldErrors.district}</p>
                         )}
                       </div>
+                    </div>
+
+                    <div>
+                      <label htmlFor="city" className="block text-sm font-semibold text-[#111111] mb-1.5">
+                        City / Town / Block <span className="text-red-600">*</span>
+                      </label>
+                      <input
+                        id="city"
+                        name="city"
+                        type="text"
+                        required
+                        maxLength={APPLICATION_LIMITS.cityMax}
+                        value={form.city}
+                        onChange={(e) => handleChange('city', e.target.value)}
+                        placeholder="Any city, town, or block in West Bengal"
+                        aria-invalid={Boolean(fieldErrors.city)}
+                        className={`w-full px-4 py-3 rounded-xl bg-white border text-sm text-[#111111] placeholder:text-neutral-400 transition-colors focus:outline-none focus:ring-2 focus:ring-[#111111] ${
+                          fieldErrors.city ? 'border-red-500' : 'border-[#D9D9D2]'
+                        }`}
+                      />
+                      {fieldErrors.city && (
+                        <p className="mt-1.5 text-xs font-medium text-red-700">{fieldErrors.city}</p>
+                      )}
                     </div>
 
                     <div>

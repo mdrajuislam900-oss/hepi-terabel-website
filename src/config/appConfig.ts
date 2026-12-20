@@ -7,6 +7,8 @@ export const APP_CONFIG = {
   // Official Hepi Terabel direct GitHub Releases Android APK download link.
   apkDownloadUrl: 'https://github.com/mdrajuislam900-oss/hepi-terabel/releases/latest/download/hepi-terabel-latest.apk',
   apkVersionLabel: 'Android APK',
+  // Official Hepi Terabel Firebase Realtime Database URL (asia-southeast1).
+  realtimeDatabaseUrl: 'https://hepi-terabel-default-rtdb.asia-southeast1.firebasedatabase.app',
   // Official support contact details.
   supportPhone: '+91 6294363152',
   supportPhoneHref: 'tel:+916294363152',
@@ -16,7 +18,7 @@ export const APP_CONFIG = {
 } as const;
 
 /**
- * Validation rules synchronized verbatim with firebase-blueprint.json & firestore.rules.
+ * Validation rules for distributor applications & status tracking.
  */
 export const APPLICATION_LIMITS = {
   fullNameMin: 2,
@@ -26,6 +28,10 @@ export const APPLICATION_LIMITS = {
   emailMin: 5,
   emailMax: 150,
   emailPattern: /^[^@\s]+@[^@\s]+\.[^@\s]+$/,
+  cityMin: 2,
+  cityMax: 80,
+  districtMin: 2,
+  districtMax: 80,
   cityAreaMin: 2,
   cityAreaMax: 120,
   businessExperienceMin: 5,

@@ -1,25 +1,23 @@
 import { initializeApp } from 'firebase/app';
 import { getAuth } from 'firebase/auth';
 import {
-  doc,
-  getDoc,
-  getDocFromServer,
-  getFirestore,
-  serverTimestamp,
-  Timestamp,
-  writeBatch,
-} from 'firebase/firestore';
+  get as rtdbGet,
+  getDatabase,
+  ref as dbRef,
+  serverTimestamp as rtdbServerTimestamp,
+  update as rtdbUpdate,
+} from 'firebase/database';
 import {
   getDownloadURL,
   getStorage,
-  ref,
+  ref as storageRef,
   uploadBytesResumable,
 } from 'firebase/storage';
 import firebaseConfig from '../../firebase-applet-config.json';
-import { APPLICATION_LIMITS, KYC_UPLOAD_LIMITS } from '../config/appConfig';
+import { APP_CONFIG, APPLICATION_LIMITS, KYC_UPLOAD_LIMITS } from '../config/appConfig';
 
 const app = initializeApp(firebaseConfig);
-export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+export const rtdb = getDatabase(app, APP_CONFIG.realtimeDatabaseUrl);
 export const auth = getAuth(app);
 export const storage = getStorage(app);
 
@@ -29,8 +27,8 @@ export const DISTRIBUTOR_PHONES_COLLECTION = 'distributor_phones';
 export const DISTRIBUTOR_EMAILS_COLLECTION = 'distributor_emails';
 
 export class DuplicateApplicationError extends Error {
-  constructor() {
-    super('Already applied with this mobile number or email address.');
+  constructor(message = 'Already applied with this mobile number or email address.') {
+    super(message);
     this.name = 'DuplicateApplicationError';
   }
 }
@@ -46,69 +44,6 @@ export function toSafeEmailKey(rawEmail: string): string {
     .replace(/[^a-z0-9_,+-]/g, '_');
 }
 
-export enum OperationType {
-  CREATE = 'create',
-  UPDATE = 'update',
-  DELETE = 'delete',
-  LIST = 'list',
-  GET = 'get',
-  WRITE = 'write',
-}
-
-export interface FirestoreErrorInfo {
-  error: string;
-  operationType: OperationType;
-  path: string | null;
-  authInfo: {
-    userId?: string | null;
-    email?: string | null;
-    emailVerified?: boolean | null;
-    isAnonymous?: boolean | null;
-    tenantId?: string | null;
-    providerInfo?: {
-      providerId?: string | null;
-      email?: string | null;
-    }[];
-  };
-}
-
-export function handleFirestoreError(
-  error: unknown,
-  operationType: OperationType,
-  path: string | null,
-): never {
-  const errInfo: FirestoreErrorInfo = {
-    error: error instanceof Error ? error.message : String(error),
-    authInfo: {
-      userId: auth.currentUser?.uid,
-      email: auth.currentUser?.email,
-      emailVerified: auth.currentUser?.emailVerified,
-      isAnonymous: auth.currentUser?.isAnonymous,
-      tenantId: auth.currentUser?.tenantId,
-      providerInfo:
-        auth.currentUser?.providerData?.map((provider) => ({
-          providerId: provider.providerId,
-          email: provider.email,
-        })) || [],
-    },
-    operationType,
-    path,
-  };
-  console.error('Firestore Error:', JSON.stringify(errInfo));
-  throw new Error(JSON.stringify(errInfo));
-}
-
-async function testConnection() {
-  try {
-    await getDocFromServer(doc(db, 'test', 'connection'));
-  } catch (error) {
-    if (error instanceof Error && error.message.includes('the client is offline')) {
-      console.error('Please check your Firebase configuration.');
-    }
-  }
-}
-void testConnection();
-
 export type NormalizedApplicationStatus = 'Pending' | 'Approved' | 'Rejected';
 export type KycStatusValue = 'Pending' | 'Submitted' | 'Verified' | 'Rejected' | null;
 
@@ -116,13 +51,16 @@ export interface DistributorApplicationInput {
   fullName: string;
   mobileNumber: string;
   email: string;
-  cityArea: string;
+  city: string;
+  district: string;
   businessExperience: string;
 }
 
 export interface DistributorStatusResult {
   referenceNumber: string;
   fullName: string;
+  city: string;
+  district: string;
   cityArea: string;
   status: NormalizedApplicationStatus;
   kycStatus: KycStatusValue;
@@ -141,6 +79,15 @@ export interface KycFilesMap {
   education: File;
 }
 
+function formatFirebaseError(error: unknown): { code: string; message: string } {
+  const code =
+    typeof error === 'object' && error !== null && 'code' in error
+      ? String((error as { code: unknown }).code)
+      : '';
+  const message = error instanceof Error ? error.message : String(error);
+  return { code, message };
+}
+
 function randomFiveDigits(): string {
   if (typeof window !== 'undefined' && window.crypto?.getRandomValues) {
     const arr = new Uint32Array(1);
@@ -154,8 +101,11 @@ async function generateUniqueReferenceNumber(): Promise<string> {
   for (let attempt = 0; attempt < 6; attempt += 1) {
     const candidate = `HT-DIST-${randomFiveDigits()}`;
     try {
-      const existing = await getDoc(doc(db, DISTRIBUTOR_STATUS_COLLECTION, candidate));
-      if (!existing.exists()) {
+      const [appSnap, statusSnap] = await Promise.all([
+        rtdbGet(dbRef(rtdb, `${DISTRIBUTOR_COLLECTION}/${candidate}`)),
+        rtdbGet(dbRef(rtdb, `${DISTRIBUTOR_STATUS_COLLECTION}/${candidate}`)),
+      ]);
+      if (!appSnap.exists() && !statusSnap.exists()) {
         return candidate;
       }
     } catch {
@@ -174,11 +124,31 @@ function normalizeStatus(raw: unknown): NormalizedApplicationStatus {
 }
 
 function normalizeKycStatus(raw: unknown): KycStatusValue {
-  const value = String(raw ?? '').trim();
-  if (value === 'Submitted' || value === 'Verified' || value === 'Rejected' || value === 'Pending') {
-    return value;
+  const value = String(raw ?? '').trim().toLowerCase();
+  if (value === 'submitted') return 'Submitted';
+  if (value === 'verified') return 'Verified';
+  if (value === 'rejected') return 'Rejected';
+  if (value === 'pending') return 'Pending';
+  return null;
+}
+
+function parseTimestamp(raw: unknown): Date | null {
+  if (typeof raw === 'number' && Number.isFinite(raw)) {
+    const d = new Date(raw);
+    return Number.isNaN(d.getTime()) ? null : d;
+  }
+  if (typeof raw === 'string' && raw.trim()) {
+    const d = new Date(raw);
+    return Number.isNaN(d.getTime()) ? null : d;
   }
   return null;
+}
+
+function formatLocationDisplay(city: string, district: string, fallbackArea: string): string {
+  if (city && district && city.toLowerCase() !== district.toLowerCase()) {
+    return `${city}, ${district}`;
+  }
+  return city || district || fallbackArea;
 }
 
 export function validateDistributorInput(
@@ -188,7 +158,8 @@ export function validateDistributorInput(
   const fullName = raw.fullName.trim();
   const mobileNumber = raw.mobileNumber.replace(/\D/g, '');
   const email = raw.email.trim();
-  const cityArea = raw.cityArea.trim();
+  const city = raw.city.trim();
+  const district = raw.district.trim();
   const businessExperience = raw.businessExperience.trim();
 
   if (fullName.length < APPLICATION_LIMITS.fullNameMin || fullName.length > APPLICATION_LIMITS.fullNameMax) {
@@ -204,8 +175,11 @@ export function validateDistributorInput(
   ) {
     errors.email = 'Enter a valid email address.';
   }
-  if (cityArea.length < APPLICATION_LIMITS.cityAreaMin || cityArea.length > APPLICATION_LIMITS.cityAreaMax) {
-    errors.cityArea = 'Enter your city, area, or district in West Bengal.';
+  if (city.length < APPLICATION_LIMITS.cityMin || city.length > APPLICATION_LIMITS.cityMax) {
+    errors.city = 'Enter your city, town, or block in West Bengal.';
+  }
+  if (district.length < APPLICATION_LIMITS.districtMin || district.length > APPLICATION_LIMITS.districtMax) {
+    errors.district = 'Enter your district in West Bengal.';
   }
   if (
     businessExperience.length < APPLICATION_LIMITS.businessExperienceMin ||
@@ -242,7 +216,7 @@ function uploadSingleKycFile(
 ): Promise<string> {
   const ext = fileExtensionForMime(file.type);
   const storagePath = `distributor_kyc/${referenceNumber}/${slot}.${ext}`;
-  const fileRef = ref(storage, storagePath);
+  const fileRef = storageRef(storage, storagePath);
 
   return new Promise((resolve, reject) => {
     const task = uploadBytesResumable(fileRef, file, {
@@ -274,84 +248,108 @@ function uploadSingleKycFile(
 export async function submitDistributorApplication(
   raw: DistributorApplicationInput,
 ): Promise<{ referenceNumber: string }> {
-  const referenceNumber = await generateUniqueReferenceNumber();
   const fullName = raw.fullName.trim().slice(0, APPLICATION_LIMITS.fullNameMax);
-  const mobileNumber = raw.mobileNumber.replace(/\D/g, '').slice(0, APPLICATION_LIMITS.mobileLength);
-  if (!APPLICATION_LIMITS.mobilePattern.test(mobileNumber)) {
+  const phone = raw.mobileNumber.replace(/\D/g, '').slice(0, APPLICATION_LIMITS.mobileLength);
+  if (!APPLICATION_LIMITS.mobilePattern.test(phone)) {
     throw new Error('Mobile number must contain exactly 10 digits.');
   }
 
   const email = raw.email.trim().toLowerCase().slice(0, APPLICATION_LIMITS.emailMax);
-  const cityArea = raw.cityArea.trim().slice(0, APPLICATION_LIMITS.cityAreaMax);
-  const businessExperience = raw.businessExperience.trim().slice(0, APPLICATION_LIMITS.businessExperienceMax);
+  const city = raw.city.trim().slice(0, APPLICATION_LIMITS.cityMax);
+  const district = raw.district.trim().slice(0, APPLICATION_LIMITS.districtMax);
+  const cityArea = formatLocationDisplay(city, district, '').slice(0, APPLICATION_LIMITS.cityAreaMax);
+  const businessExperience = raw.businessExperience
+    .trim()
+    .slice(0, APPLICATION_LIMITS.businessExperienceMax);
 
   const safeEmailKey = toSafeEmailKey(email);
+  if (!safeEmailKey) {
+    throw new Error('Enter a valid email address.');
+  }
 
-  const batch = writeBatch(db);
-  const appRef = doc(db, DISTRIBUTOR_COLLECTION, referenceNumber);
-  const statusRef = doc(db, DISTRIBUTOR_STATUS_COLLECTION, referenceNumber);
-  const phoneRef = doc(db, DISTRIBUTOR_PHONES_COLLECTION, mobileNumber);
-  const emailRef = doc(db, DISTRIBUTOR_EMAILS_COLLECTION, safeEmailKey);
+  // Pre-check duplicate mobile number and email address in RTDB
+  const [phoneCheck, emailCheck] = await Promise.allSettled([
+    rtdbGet(dbRef(rtdb, `${DISTRIBUTOR_PHONES_COLLECTION}/${phone}`)),
+    rtdbGet(dbRef(rtdb, `${DISTRIBUTOR_EMAILS_COLLECTION}/${safeEmailKey}`)),
+  ]);
 
-  batch.set(appRef, {
-    referenceNumber,
-    fullName,
-    mobileNumber,
-    email,
-    cityArea,
-    businessExperience,
-    status: 'Pending',
-    source: 'landing_page',
-    createdAt: serverTimestamp(),
-    updatedAt: serverTimestamp(),
-  });
+  const phoneExists = phoneCheck.status === 'fulfilled' && phoneCheck.value.exists();
+  const emailExists = emailCheck.status === 'fulfilled' && emailCheck.value.exists();
 
-  batch.set(statusRef, {
-    referenceNumber,
-    fullName,
-    cityArea,
-    status: 'Pending',
-    createdAt: serverTimestamp(),
-    updatedAt: serverTimestamp(),
-  });
+  if (phoneCheck.status === 'rejected') {
+    console.error('RTDB phone duplicate check failed:', phoneCheck.reason);
+  }
+  if (emailCheck.status === 'rejected') {
+    console.error('RTDB email duplicate check failed:', emailCheck.reason);
+  }
 
-  batch.set(phoneRef, {
-    referenceNumber,
-    createdAt: serverTimestamp(),
-  });
+  if (phoneExists && emailExists) {
+    throw new DuplicateApplicationError('Already applied with this mobile number and email address.');
+  }
+  if (phoneExists) {
+    throw new DuplicateApplicationError('Already applied with this mobile number.');
+  }
+  if (emailExists) {
+    throw new DuplicateApplicationError('Already applied with this email address.');
+  }
 
-  batch.set(emailRef, {
-    referenceNumber,
-    createdAt: serverTimestamp(),
-  });
+  const referenceId = await generateUniqueReferenceNumber();
+  const timestamp = rtdbServerTimestamp();
+
+  const updates: Record<string, unknown> = {
+    [`${DISTRIBUTOR_COLLECTION}/${referenceId}`]: {
+      referenceId,
+      referenceNumber: referenceId,
+      fullName,
+      phone,
+      mobileNumber: phone,
+      email,
+      district,
+      city,
+      cityArea,
+      businessExperience,
+      status: 'pending',
+      source: 'landing_page',
+      createdAt: timestamp,
+      updatedAt: timestamp,
+    },
+    [`${DISTRIBUTOR_STATUS_COLLECTION}/${referenceId}`]: {
+      referenceId,
+      referenceNumber: referenceId,
+      fullName,
+      district,
+      city,
+      cityArea,
+      status: 'pending',
+      createdAt: timestamp,
+      updatedAt: timestamp,
+    },
+    [`${DISTRIBUTOR_PHONES_COLLECTION}/${phone}`]: {
+      referenceId,
+      referenceNumber: referenceId,
+      createdAt: timestamp,
+    },
+    [`${DISTRIBUTOR_EMAILS_COLLECTION}/${safeEmailKey}`]: {
+      referenceId,
+      referenceNumber: referenceId,
+      createdAt: timestamp,
+    },
+  };
 
   try {
-    await batch.commit();
-    return { referenceNumber };
+    await rtdbUpdate(dbRef(rtdb), updates);
+    return { referenceNumber: referenceId };
   } catch (error) {
-    const code =
-      typeof error === 'object' && error !== null && 'code' in error
-        ? String((error as { code: unknown }).code)
-        : '';
-    const message = error instanceof Error ? error.message : String(error);
-
-    console.error('Distributor submission failed:', {
+    const { code, message } = formatFirebaseError(error);
+    console.error('RTDB distributor submission failed:', {
       code,
       message,
-      referenceNumber,
-      mobileNumber,
+      referenceId,
+      phone,
       safeEmailKey,
+      databaseUrl: APP_CONFIG.realtimeDatabaseUrl,
       error,
     });
-
-    if (
-      code === 'permission-denied' ||
-      message.toLowerCase().includes('permission-denied') ||
-      message.toLowerCase().includes('insufficient permissions')
-    ) {
-      throw new DuplicateApplicationError();
-    }
-
     throw new Error(code ? `[${code}] ${message}` : message);
   }
 }
@@ -364,29 +362,67 @@ export async function trackApplicationStatus(
     return null;
   }
 
-  const path = `${DISTRIBUTOR_STATUS_COLLECTION}/${normalized}`;
-  try {
-    const snap = await getDoc(doc(db, DISTRIBUTOR_STATUS_COLLECTION, normalized));
-    if (!snap.exists()) {
-      return null;
-    }
-    const data = snap.data();
-    const rawDistId = typeof data.distributorId === 'string' ? data.distributorId.trim() : '';
-    const rawDistPass = typeof data.distributorPassword === 'string' ? data.distributorPassword.trim() : '';
-    return {
-      referenceNumber: String(data.referenceNumber ?? normalized),
-      fullName: String(data.fullName ?? ''),
-      cityArea: String(data.cityArea ?? ''),
-      status: normalizeStatus(data.status),
-      kycStatus: normalizeKycStatus(data.kycStatus),
-      distributorId: rawDistId || null,
-      distributorPassword: rawDistPass || null,
-      createdAt: data.createdAt instanceof Timestamp ? data.createdAt.toDate() : null,
-      updatedAt: data.updatedAt instanceof Timestamp ? data.updatedAt.toDate() : null,
-    };
-  } catch (error) {
-    handleFirestoreError(error, OperationType.GET, path);
+  const [appResult, statusResult] = await Promise.allSettled([
+    rtdbGet(dbRef(rtdb, `${DISTRIBUTOR_COLLECTION}/${normalized}`)),
+    rtdbGet(dbRef(rtdb, `${DISTRIBUTOR_STATUS_COLLECTION}/${normalized}`)),
+  ]);
+
+  const appExists = appResult.status === 'fulfilled' && appResult.value.exists();
+  const statusExists = statusResult.status === 'fulfilled' && statusResult.value.exists();
+
+  if (appResult.status === 'rejected') {
+    console.error('RTDB application lookup failed:', appResult.reason);
   }
+  if (statusResult.status === 'rejected') {
+    console.error('RTDB status lookup failed:', statusResult.reason);
+  }
+
+  if (!appExists && !statusExists) {
+    if (appResult.status === 'rejected' && statusResult.status === 'rejected') {
+      const { code, message } = formatFirebaseError(statusResult.reason ?? appResult.reason);
+      throw new Error(code ? `[${code}] ${message}` : message);
+    }
+    return null;
+  }
+
+  const appData = appExists
+    ? ((appResult.value.val() as Record<string, unknown> | null) ?? {})
+    : {};
+  const statusData = statusExists
+    ? ((statusResult.value.val() as Record<string, unknown> | null) ?? {})
+    : {};
+
+  const rawCity = String(statusData.city ?? appData.city ?? '').trim();
+  const rawDistrict = String(statusData.district ?? appData.district ?? '').trim();
+  const rawCityArea = String(statusData.cityArea ?? appData.cityArea ?? '').trim();
+
+  const hasDocuments = Boolean(
+    appData.documents && typeof appData.documents === 'object' && Object.keys(appData.documents).length > 0,
+  );
+  const rawKycStatus = statusData.kycStatus ?? appData.kycStatus ?? (hasDocuments ? 'Submitted' : null);
+
+  const rawDistId = String(statusData.distributorId ?? appData.distributorId ?? '').trim();
+  const rawDistPass = String(statusData.distributorPassword ?? appData.distributorPassword ?? '').trim();
+
+  return {
+    referenceNumber: String(
+      statusData.referenceId ??
+        statusData.referenceNumber ??
+        appData.referenceId ??
+        appData.referenceNumber ??
+        normalized,
+    ),
+    fullName: String(statusData.fullName ?? appData.fullName ?? '').trim(),
+    city: rawCity,
+    district: rawDistrict,
+    cityArea: formatLocationDisplay(rawCity, rawDistrict, rawCityArea),
+    status: normalizeStatus(statusData.status ?? appData.status),
+    kycStatus: normalizeKycStatus(rawKycStatus),
+    distributorId: rawDistId || null,
+    distributorPassword: rawDistPass || null,
+    createdAt: parseTimestamp(statusData.createdAt ?? appData.createdAt),
+    updatedAt: parseTimestamp(statusData.updatedAt ?? appData.updatedAt),
+  };
 }
 
 export async function uploadDistributorKycDocuments(
@@ -394,8 +430,8 @@ export async function uploadDistributorKycDocuments(
   files: KycFilesMap,
   onProgress?: (overallPercent: number) => void,
 ): Promise<void> {
-  const referenceNumber = rawReferenceNumber.trim().toUpperCase();
-  if (!APPLICATION_LIMITS.referenceNumberPattern.test(referenceNumber)) {
+  const referenceId = rawReferenceNumber.trim().toUpperCase();
+  if (!APPLICATION_LIMITS.referenceNumberPattern.test(referenceId)) {
     throw new Error('Invalid reference number.');
   }
 
@@ -420,36 +456,32 @@ export async function uploadDistributorKycDocuments(
   };
 
   const [aadhaarUrl, panUrl, voterUrl, educationUrl] = await Promise.all([
-    uploadSingleKycFile(referenceNumber, 'aadhaar', files.aadhaar, (f) => emitProgress('aadhaar', f)),
-    uploadSingleKycFile(referenceNumber, 'pan', files.pan, (f) => emitProgress('pan', f)),
-    uploadSingleKycFile(referenceNumber, 'voter', files.voter, (f) => emitProgress('voter', f)),
-    uploadSingleKycFile(referenceNumber, 'education', files.education, (f) => emitProgress('education', f)),
+    uploadSingleKycFile(referenceId, 'aadhaar', files.aadhaar, (f) => emitProgress('aadhaar', f)),
+    uploadSingleKycFile(referenceId, 'pan', files.pan, (f) => emitProgress('pan', f)),
+    uploadSingleKycFile(referenceId, 'voter', files.voter, (f) => emitProgress('voter', f)),
+    uploadSingleKycFile(referenceId, 'education', files.education, (f) => emitProgress('education', f)),
   ]);
 
-  const batch = writeBatch(db);
-  const appRef = doc(db, DISTRIBUTOR_COLLECTION, referenceNumber);
-  const statusRef = doc(db, DISTRIBUTOR_STATUS_COLLECTION, referenceNumber);
-
-  batch.update(appRef, {
-    documents: {
+  const timestamp = rtdbServerTimestamp();
+  const updates: Record<string, unknown> = {
+    [`${DISTRIBUTOR_COLLECTION}/${referenceId}/documents`]: {
       aadhaarUrl,
       panUrl,
       voterUrl,
       educationUrl,
-      uploadedAt: serverTimestamp(),
+      uploadedAt: timestamp,
     },
-    kycStatus: 'Submitted',
-    updatedAt: serverTimestamp(),
-  });
-
-  batch.update(statusRef, {
-    kycStatus: 'Submitted',
-    updatedAt: serverTimestamp(),
-  });
+    [`${DISTRIBUTOR_COLLECTION}/${referenceId}/kycStatus`]: 'Submitted',
+    [`${DISTRIBUTOR_COLLECTION}/${referenceId}/updatedAt`]: timestamp,
+    [`${DISTRIBUTOR_STATUS_COLLECTION}/${referenceId}/kycStatus`]: 'Submitted',
+    [`${DISTRIBUTOR_STATUS_COLLECTION}/${referenceId}/updatedAt`]: timestamp,
+  };
 
   try {
-    await batch.commit();
+    await rtdbUpdate(dbRef(rtdb), updates);
   } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, `${DISTRIBUTOR_COLLECTION}/${referenceNumber}`);
+    const { code, message } = formatFirebaseError(error);
+    console.error('RTDB KYC update failed:', { code, message, referenceId, error });
+    throw new Error(code ? `[${code}] ${message}` : message);
   }
 }
