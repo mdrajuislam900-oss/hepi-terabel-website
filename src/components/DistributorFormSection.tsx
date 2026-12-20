@@ -130,10 +130,9 @@ export function DistributorFormSection() {
         setDuplicatePhoneError(true);
         setSubmitError('Already applied with this mobile number or email address.');
       } else {
+        const reason = error instanceof Error ? error.message : String(error);
         console.error('Failed to submit distributor application:', error);
-        setSubmitError(
-          'We could not submit your application right now. Please check your connection and try again.',
-        );
+        setSubmitError(`Submission failed: ${reason}`);
       }
     } finally {
       setSubmitting(false);

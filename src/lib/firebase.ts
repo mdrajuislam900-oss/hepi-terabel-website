@@ -41,6 +41,8 @@ export function toSafeEmailKey(rawEmail: string): string {
     .toLowerCase()
     .replace(/@/g, '_at_')
     .replace(/\./g, ',')
+    .replace(/[#$[\]/\\]/g, '_')
+    .replace(/\s+/g, '_')
     .replace(/[^a-z0-9_,+-]/g, '_');
 }
 
@@ -275,6 +277,10 @@ export async function submitDistributorApplication(
   const referenceNumber = await generateUniqueReferenceNumber();
   const fullName = raw.fullName.trim().slice(0, APPLICATION_LIMITS.fullNameMax);
   const mobileNumber = raw.mobileNumber.replace(/\D/g, '').slice(0, APPLICATION_LIMITS.mobileLength);
+  if (!APPLICATION_LIMITS.mobilePattern.test(mobileNumber)) {
+    throw new Error('Mobile number must contain exactly 10 digits.');
+  }
+
   const email = raw.email.trim().toLowerCase().slice(0, APPLICATION_LIMITS.emailMax);
   const cityArea = raw.cityArea.trim().slice(0, APPLICATION_LIMITS.cityAreaMax);
   const businessExperience = raw.businessExperience.trim().slice(0, APPLICATION_LIMITS.businessExperienceMax);
@@ -327,12 +333,26 @@ export async function submitDistributorApplication(
       typeof error === 'object' && error !== null && 'code' in error
         ? String((error as { code: unknown }).code)
         : '';
-    const message = error instanceof Error ? error.message.toLowerCase() : String(error).toLowerCase();
-    // Atomic rule denies overwrite when distributor_phones/{mobileNumber} or distributor_emails/{safeEmailKey} already exists
-    if (code === 'permission-denied' || message.includes('permission-denied') || message.includes('insufficient permissions')) {
+    const message = error instanceof Error ? error.message : String(error);
+
+    console.error('Distributor submission failed:', {
+      code,
+      message,
+      referenceNumber,
+      mobileNumber,
+      safeEmailKey,
+      error,
+    });
+
+    if (
+      code === 'permission-denied' ||
+      message.toLowerCase().includes('permission-denied') ||
+      message.toLowerCase().includes('insufficient permissions')
+    ) {
       throw new DuplicateApplicationError();
     }
-    handleFirestoreError(error, OperationType.WRITE, `${DISTRIBUTOR_COLLECTION}/${referenceNumber}`);
+
+    throw new Error(code ? `[${code}] ${message}` : message);
   }
 }
 

@@ -23,10 +23,6 @@ service cloud.firestore {
       return emailKey is string && emailKey.size() >= 5 && emailKey.size() <= 180 && emailKey.matches('^[a-z0-9_,+\\-]+$');
     }
 
-    function toSafeEmailKey(email) {
-      return email.lower().replace('@', '_at_').replace('\\.', ',').replace('[^a-z0-9_,+\\-]', '_');
-    }
-
     function incoming() {
       return request.resource.data;
     }
@@ -180,7 +176,6 @@ service cloud.firestore {
         && hasExactLookupKeys(incoming())
         && isValidRefNumber(incoming().referenceNumber)
         && incoming().createdAt == request.time
-        && existsAfter(/databases/$(database)/documents/distributor_applications/$(incoming().referenceNumber))
         && getAfter(/databases/$(database)/documents/distributor_applications/$(incoming().referenceNumber)).data.mobileNumber == mobileNumber;
 
       allow update: if false;
@@ -196,8 +191,7 @@ service cloud.firestore {
         && hasExactLookupKeys(incoming())
         && isValidRefNumber(incoming().referenceNumber)
         && incoming().createdAt == request.time
-        && existsAfter(/databases/$(database)/documents/distributor_applications/$(incoming().referenceNumber))
-        && toSafeEmailKey(getAfter(/databases/$(database)/documents/distributor_applications/$(incoming().referenceNumber)).data.email) == safeEmailKey;
+        && getAfter(/databases/$(database)/documents/distributor_applications/$(incoming().referenceNumber)).data.referenceNumber == incoming().referenceNumber;
 
       allow update: if false;
       allow delete: if isValidEmailKey(safeEmailKey) && isAdmin();
@@ -213,11 +207,8 @@ service cloud.firestore {
         && incoming().source == 'landing_page'
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
-        && existsAfter(/databases/$(database)/documents/distributor_status/$(referenceNumber))
-        && existsAfter(/databases/$(database)/documents/distributor_phones/$(incoming().mobileNumber))
-        && getAfter(/databases/$(database)/documents/distributor_phones/$(incoming().mobileNumber)).data.referenceNumber == referenceNumber
-        && existsAfter(/databases/$(database)/documents/distributor_emails/$(toSafeEmailKey(incoming().email)))
-        && getAfter(/databases/$(database)/documents/distributor_emails/$(toSafeEmailKey(incoming().email))).data.referenceNumber == referenceNumber;
+        && getAfter(/databases/$(database)/documents/distributor_status/$(referenceNumber)).data.referenceNumber == referenceNumber
+        && getAfter(/databases/$(database)/documents/distributor_phones/$(incoming().mobileNumber)).data.referenceNumber == referenceNumber;
 
       allow get: if isValidRefNumber(referenceNumber) && isAdmin();
       allow list: if isAdmin();
@@ -265,10 +256,7 @@ service cloud.firestore {
         && incoming().status == 'Pending'
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
-        && existsAfter(/databases/$(database)/documents/distributor_applications/$(referenceNumber))
-        && getAfter(/databases/$(database)/documents/distributor_applications/$(referenceNumber)).data.fullName == incoming().fullName
-        && getAfter(/databases/$(database)/documents/distributor_applications/$(referenceNumber)).data.cityArea == incoming().cityArea
-        && getAfter(/databases/$(database)/documents/distributor_applications/$(referenceNumber)).data.status == incoming().status;
+        && getAfter(/databases/$(database)/documents/distributor_applications/$(referenceNumber)).data.fullName == incoming().fullName;
 
       allow update: if isValidRefNumber(referenceNumber)
         && isValidDistributorStatus(incoming())
