@@ -3,10 +3,14 @@ import { getAuth } from 'firebase/auth';
 import {
   get as rtdbGet,
   getDatabase,
+  limitToLast,
   onValue,
+  push as rtdbPush,
+  query as rtdbQuery,
   ref as dbRef,
   runTransaction as rtdbRunTransaction,
   serverTimestamp as rtdbServerTimestamp,
+  set as rtdbSet,
   update as rtdbUpdate,
 } from 'firebase/database';
 import {
@@ -666,4 +670,118 @@ export function subscribeToLiveAppStats(onChange: (stats: LiveAppStats) => void)
     unsubStatsRating();
     unsubRatingsList();
   };
+}
+
+export type ReviewerRole = 'Rider' | 'Captain' | 'Distributor' | '';
+
+export interface AppRatingReview {
+  id: string;
+  stars: number;
+  name: string;
+  role: ReviewerRole;
+  comment: string;
+  createdAt: Date | null;
+}
+
+export interface RatingSubmissionInput {
+  stars: number;
+  name: string;
+  role: ReviewerRole;
+  comment: string;
+}
+
+function normalizeReviewerRole(raw: unknown): ReviewerRole {
+  const val = String(raw ?? '').trim();
+  if (val === 'Rider' || val === 'Captain' || val === 'Distributor') {
+    return val;
+  }
+  return '';
+}
+
+export async function submitAppRating(input: RatingSubmissionInput): Promise<void> {
+  const stars = Math.round(input.stars);
+  if (!Number.isFinite(stars) || stars < 1 || stars > 5) {
+    throw new Error('Please select a star rating from 1 to 5.');
+  }
+
+  const name = input.name.trim().slice(0, 60);
+  if (name.length < 2) {
+    throw new Error('Please enter your name (at least 2 characters).');
+  }
+
+  const comment = input.comment.trim().slice(0, 500);
+  if (comment.length < 5) {
+    throw new Error('Please write a short comment (at least 5 characters).');
+  }
+
+  const role = normalizeReviewerRole(input.role);
+  const newRatingRef = rtdbPush(dbRef(rtdb, RATINGS_COLLECTION));
+
+  try {
+    await rtdbSet(newRatingRef, {
+      stars,
+      name,
+      role,
+      comment,
+      createdAt: rtdbServerTimestamp(),
+    });
+
+    // Recalculate aggregate rating cleanly from /ratings and sync /app_stats/rating
+    const allRatingsSnap = await rtdbGet(dbRef(rtdb, RATINGS_COLLECTION));
+    const computed = allRatingsSnap.exists()
+      ? computeRatingsCollection(allRatingsSnap.val())
+      : { average: stars, count: 1 };
+
+    await rtdbSet(dbRef(rtdb, APP_RATING_PATH), {
+      average: computed.average ?? stars,
+      count: computed.count || 1,
+      updatedAt: rtdbServerTimestamp(),
+    });
+  } catch (error) {
+    const { code, message } = formatFirebaseError(error);
+    console.error('RTDB rating submission failed:', { code, message, error });
+    throw new Error(code ? `[${code}] ${message}` : message);
+  }
+}
+
+export function subscribeToAppRatings(
+  onChange: (reviews: AppRatingReview[]) => void,
+  maxItems = 20,
+): () => void {
+  const ratingsQuery = rtdbQuery(dbRef(rtdb, RATINGS_COLLECTION), limitToLast(maxItems));
+
+  return onValue(
+    ratingsQuery,
+    (snapshot) => {
+      if (!snapshot.exists()) {
+        onChange([]);
+        return;
+      }
+
+      const raw = snapshot.val() as Record<string, unknown>;
+      const list: AppRatingReview[] = [];
+
+      for (const [id, entry] of Object.entries(raw)) {
+        if (!entry || typeof entry !== 'object') continue;
+        const obj = entry as Record<string, unknown>;
+        const score = extractRatingScore(obj);
+        if (score === null) continue;
+
+        list.push({
+          id,
+          stars: Math.round(score),
+          name: String(obj.name ?? 'Anonymous').trim() || 'Anonymous',
+          role: normalizeReviewerRole(obj.role),
+          comment: String(obj.comment ?? '').trim(),
+          createdAt: parseTimestamp(obj.createdAt),
+        });
+      }
+
+      list.sort((a, b) => (b.createdAt?.getTime() ?? 0) - (a.createdAt?.getTime() ?? 0));
+      onChange(list);
+    },
+    (error) => {
+      console.error('RTDB ratings subscription failed:', error);
+    },
+  );
 }

@@ -1,5 +1,6 @@
 import { Download, MapPinCheck, Smartphone, Star, Users } from 'lucide-react';
 import type { LiveAppStats } from '../lib/firebase';
+import { RatingsSection } from './RatingsSection';
 
 interface HowItWorksSectionProps {
   onDownloadClick: () => void;
@@ -141,12 +142,13 @@ export function HowItWorksSection({ onDownloadClick, liveStats }: HowItWorksSect
                           )}
                         </div>
                       ) : (
-                        <span
+                        <a
+                          href="#app-ratings"
                           data-testid="live-rating-empty"
-                          className="text-xs font-semibold text-neutral-400"
+                          className="text-xs font-semibold text-neutral-400 hover:text-[#FFD600] transition-colors"
                         >
-                          No ratings yet
-                        </span>
+                          No ratings yet · Rate
+                        </a>
                       )}
                     </div>
                   )}
@@ -155,6 +157,8 @@ export function HowItWorksSection({ onDownloadClick, liveStats }: HowItWorksSect
             );
           })}
         </div>
+
+        <RatingsSection liveStats={liveStats} />
       </div>
     </section>
   );
