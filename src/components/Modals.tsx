@@ -73,7 +73,7 @@ export function DownloadApkModal({ onClose }: { onClose: () => void }) {
         {hasUrl ? (
           <a
             href={APP_CONFIG.apkDownloadUrl}
-            download="hepi-terabel.apk"
+            download="hepi-terabel-latest.apk"
             target="_blank"
             rel="noopener noreferrer"
             className="w-full py-3.5 px-5 rounded-xl bg-[#FFD600] hover:bg-[#F2C900] text-[#111111] font-extrabold text-sm inline-flex items-center justify-center gap-2 transition-colors"

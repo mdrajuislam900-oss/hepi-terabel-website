@@ -25,7 +25,7 @@ export default function App() {
     if (directUrl) {
       const link = document.createElement('a');
       link.href = directUrl;
-      link.download = 'hepi-terabel.apk';
+      link.download = 'hepi-terabel-latest.apk';
       link.target = '_blank';
       link.rel = 'noopener noreferrer';
       document.body.appendChild(link);

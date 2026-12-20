@@ -5,7 +5,7 @@ export const APP_CONFIG = {
   brandName: 'Hepi Terabel',
   tagline: 'Fast, Affordable & Reliable Rides in Your City — Bike, Auto & Cab.',
   // Official Hepi Terabel direct GitHub Releases Android APK download link.
-  apkDownloadUrl: 'https://github.com/mdrajuislam900-oss/hepi-terabel-releases/releases/download/v1.0/app-debug.apk',
+  apkDownloadUrl: 'https://github.com/mdrajuislam900-oss/hepi-terabel/releases/latest/download/hepi-terabel-latest.apk',
   apkVersionLabel: 'Android APK',
   // Official support contact details.
   supportPhone: '+91 6294363152',
