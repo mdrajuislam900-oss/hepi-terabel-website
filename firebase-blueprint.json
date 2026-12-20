@@ -1,0 +1,180 @@
+{
+  "entities": {
+    "DistributorApplication": {
+      "title": "Distributor Application",
+      "description": "Private distributor application record containing applicant contact details, KYC URLs, and issued credentials.",
+      "type": "object",
+      "properties": {
+        "referenceNumber": {
+          "type": "string",
+          "minLength": 13,
+          "maxLength": 13,
+          "pattern": "^HT-DIST-[0-9]{5}$",
+          "description": "Unique tracking reference number in the format HT-DIST-XXXXX."
+        },
+        "fullName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 100,
+          "description": "Full name of the applicant."
+        },
+        "mobileNumber": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^[0-9]{10}$",
+          "description": "10-digit Indian mobile number."
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 5,
+          "maxLength": 150,
+          "pattern": "^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$",
+          "description": "Contact email address of the applicant."
+        },
+        "cityArea": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 120,
+          "description": "City, area, or district in West Bengal."
+        },
+        "businessExperience": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 600,
+          "description": "Current business or relevant local experience."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["Pending", "Approved", "Rejected", "pending", "approved", "rejected"],
+          "description": "Current review status of the distributor application."
+        },
+        "kycStatus": {
+          "type": "string",
+          "enum": ["Pending", "Submitted", "Verified", "Rejected"],
+          "description": "Submission status of required KYC documents."
+        },
+        "distributorId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "description": "Assigned Distributor Login ID (e.g., HT-D1024)."
+        },
+        "distributorPassword": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Assigned Distributor Login Password."
+        },
+        "documents": {
+          "type": "object",
+          "description": "Download URLs for uploaded KYC documents (stored strictly in private distributor_applications)."
+        },
+        "source": {
+          "type": "string",
+          "enum": ["landing_page"],
+          "description": "Submission source identifier."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the application was submitted."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the application was last updated."
+        }
+      },
+      "required": [
+        "referenceNumber",
+        "fullName",
+        "mobileNumber",
+        "email",
+        "cityArea",
+        "businessExperience",
+        "status",
+        "source",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "DistributorStatus": {
+      "title": "Distributor Application Status",
+      "description": "Status projection keyed by referenceNumber for the Track Application Status lookup (contains no phone, email, or KYC document URLs).",
+      "type": "object",
+      "properties": {
+        "referenceNumber": {
+          "type": "string",
+          "minLength": 13,
+          "maxLength": 13,
+          "pattern": "^HT-DIST-[0-9]{5}$",
+          "description": "Unique tracking reference number in the format HT-DIST-XXXXX."
+        },
+        "fullName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 100,
+          "description": "Applicant name displayed on the status tracker."
+        },
+        "cityArea": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 120,
+          "description": "City, area, or district in West Bengal."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["Pending", "Approved", "Rejected", "pending", "approved", "rejected"],
+          "description": "Current review status of the distributor application."
+        },
+        "kycStatus": {
+          "type": "string",
+          "enum": ["Pending", "Submitted", "Verified", "Rejected"],
+          "description": "KYC verification status."
+        },
+        "distributorId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "description": "Assigned Distributor Login ID displayed once Verified."
+        },
+        "distributorPassword": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Assigned Distributor Login Password displayed once Verified."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the application was submitted."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the status was last updated."
+        }
+      },
+      "required": [
+        "referenceNumber",
+        "fullName",
+        "cityArea",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/distributor_applications/{referenceNumber}": {
+      "schema": { "$ref": "#/entities/DistributorApplication" },
+      "description": "Stores full submitted distributor applications, KYC document URLs, and admin-assigned distributor credentials."
+    },
+    "/distributor_status/{referenceNumber}": {
+      "schema": { "$ref": "#/entities/DistributorStatus" },
+      "description": "Status lookup record keyed by HT-DIST-XXXXX referenceNumber. Supports single-document get only (no list queries)."
+    }
+  }
+}

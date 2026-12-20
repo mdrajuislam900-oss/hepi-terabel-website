@@ -1,0 +1,6 @@
+{
+  "name": "Hepi Terabel",
+  "description": "Fast, affordable, and reliable Bike, Auto, and Cab rides in your city. Download the Android app or apply to become a Hepi Terabel distributor.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

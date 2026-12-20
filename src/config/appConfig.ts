@@ -1,0 +1,40 @@
+/**
+ * Central configuration for Hepi Terabel landing page.
+ */
+export const APP_CONFIG = {
+  brandName: 'Hepi Terabel',
+  tagline: 'Fast, Affordable & Reliable Rides in Your City — Bike, Auto & Cab.',
+  // Official Hepi Terabel direct GitHub Releases Android APK download link.
+  apkDownloadUrl: 'https://github.com/mdrajuislam900-oss/hepi-terabel-releases/releases/download/v1.0/app-debug.apk',
+  apkVersionLabel: 'Android APK',
+  // Official support contact details.
+  supportPhone: '+91 6294363152',
+  supportPhoneHref: 'tel:+916294363152',
+  supportEmail: 'mdrajuislam900@gmail.com',
+  supportEmailHref: 'mailto:mdrajuislam900@gmail.com',
+  whatsappUrl: 'https://wa.me/916294363152',
+} as const;
+
+/**
+ * Validation rules synchronized verbatim with firebase-blueprint.json & firestore.rules.
+ */
+export const APPLICATION_LIMITS = {
+  fullNameMin: 2,
+  fullNameMax: 100,
+  mobileLength: 10,
+  mobilePattern: /^[0-9]{10}$/,
+  emailMin: 5,
+  emailMax: 150,
+  emailPattern: /^[^@\s]+@[^@\s]+\.[^@\s]+$/,
+  cityAreaMin: 2,
+  cityAreaMax: 120,
+  businessExperienceMin: 5,
+  businessExperienceMax: 600,
+  referenceNumberPattern: /^HT-DIST-[0-9]{5}$/,
+} as const;
+
+export const KYC_UPLOAD_LIMITS = {
+  maxFileSizeBytes: 5 * 1024 * 1024, // 5 MB
+  acceptedMimeTypes: ['image/jpeg', 'image/png', 'application/pdf'],
+  acceptAttr: '.jpg,.jpeg,.png,.pdf,image/jpeg,image/png,application/pdf',
+} as const;

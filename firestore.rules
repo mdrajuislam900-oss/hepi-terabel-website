@@ -1,0 +1,245 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidRefNumber(ref) {
+      return ref is string && ref.size() == 13 && ref.matches('^HT-DIST-[0-9]{5}$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedAdminEmail() {
+      return isSignedIn()
+        && request.auth.token.email_verified == true
+        && request.auth.token.email == 'mdrajuislam900@gmail.com';
+    }
+
+    function isAdmin() {
+      return isVerifiedAdminEmail()
+        || (isSignedIn() && request.auth.token.email_verified == true && exists(/databases/$(database)/documents/admins/$(request.auth.uid)));
+    }
+
+    function isValidStatusValue(status) {
+      return status is string && status in ['Pending', 'Approved', 'Rejected', 'pending', 'approved', 'rejected'];
+    }
+
+    function isApprovedStatus(status) {
+      return status is string && status in ['Approved', 'approved'];
+    }
+
+    function isValidKycStatus(kycStatus) {
+      return kycStatus is string && kycStatus in ['Pending', 'Submitted', 'Verified', 'Rejected'];
+    }
+
+    function isValidStorageUrl(url) {
+      return url is string
+        && url.size() >= 20
+        && url.size() <= 1200
+        && url.matches('^https://firebasestorage\\.googleapis\\.com/.+');
+    }
+
+    function isValidKycDocuments(docs) {
+      let reqKeys = ['aadhaarUrl', 'panUrl', 'voterUrl', 'educationUrl', 'uploadedAt'];
+      return docs is map
+        && docs.keys().hasAll(reqKeys)
+        && docs.keys().hasOnly(reqKeys)
+        && isValidStorageUrl(docs.aadhaarUrl)
+        && isValidStorageUrl(docs.panUrl)
+        && isValidStorageUrl(docs.voterUrl)
+        && isValidStorageUrl(docs.educationUrl)
+        && docs.uploadedAt is timestamp;
+    }
+
+    function isValidDistributorApplication(data) {
+      return data is map
+        && isValidRefNumber(data.referenceNumber)
+        && data.fullName is string
+        && data.fullName.size() >= 2
+        && data.fullName.size() <= 100
+        && data.mobileNumber is string
+        && data.mobileNumber.size() == 10
+        && data.mobileNumber.matches('^[0-9]{10}$')
+        && data.email is string
+        && data.email.size() >= 5
+        && data.email.size() <= 150
+        && data.email.matches('^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$')
+        && data.cityArea is string
+        && data.cityArea.size() >= 2
+        && data.cityArea.size() <= 120
+        && data.businessExperience is string
+        && data.businessExperience.size() >= 5
+        && data.businessExperience.size() <= 600
+        && isValidStatusValue(data.status)
+        && (!('kycStatus' in data) || isValidKycStatus(data.kycStatus))
+        && (!('distributorId' in data) || (data.distributorId is string && data.distributorId.size() >= 1 && data.distributorId.size() <= 64))
+        && (!('distributorPassword' in data) || (data.distributorPassword is string && data.distributorPassword.size() >= 1 && data.distributorPassword.size() <= 128))
+        && (!('documents' in data) || isValidKycDocuments(data.documents))
+        && data.source is string
+        && data.source == 'landing_page'
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function hasExactApplicationCreateKeys(data) {
+      let allowedKeys = [
+        'referenceNumber',
+        'fullName',
+        'mobileNumber',
+        'email',
+        'cityArea',
+        'businessExperience',
+        'status',
+        'source',
+        'createdAt',
+        'updatedAt'
+      ];
+      return data.keys().hasAll(allowedKeys) && data.keys().hasOnly(allowedKeys);
+    }
+
+    function isValidDistributorStatus(data) {
+      return data is map
+        && isValidRefNumber(data.referenceNumber)
+        && data.fullName is string
+        && data.fullName.size() >= 2
+        && data.fullName.size() <= 100
+        && data.cityArea is string
+        && data.cityArea.size() >= 2
+        && data.cityArea.size() <= 120
+        && isValidStatusValue(data.status)
+        && (!('kycStatus' in data) || isValidKycStatus(data.kycStatus))
+        && (!('distributorId' in data) || (data.distributorId is string && data.distributorId.size() >= 1 && data.distributorId.size() <= 64))
+        && (!('distributorPassword' in data) || (data.distributorPassword is string && data.distributorPassword.size() >= 1 && data.distributorPassword.size() <= 128))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function hasExactStatusCreateKeys(data) {
+      let allowedKeys = [
+        'referenceNumber',
+        'fullName',
+        'cityArea',
+        'status',
+        'createdAt',
+        'updatedAt'
+      ];
+      return data.keys().hasAll(allowedKeys) && data.keys().hasOnly(allowedKeys);
+    }
+
+    // Read-only connectivity probe doc (contains no PII or sensitive data)
+    match /test/connection {
+      allow get: if true;
+      allow list, create, update, delete: if false;
+    }
+
+    // Admin registry (read-only for self-check; managed out-of-band via Firebase Console)
+    match /admins/{adminId} {
+      allow get: if isValidId(adminId) && isSignedIn() && request.auth.uid == adminId;
+      allow list, create, update, delete: if false;
+    }
+
+    // Distributor Applications — PII and KYC URLs strictly isolated to verified admins
+    match /distributor_applications/{referenceNumber} {
+      allow create: if isValidRefNumber(referenceNumber)
+        && hasExactApplicationCreateKeys(incoming())
+        && isValidDistributorApplication(incoming())
+        && incoming().referenceNumber == referenceNumber
+        && incoming().status == 'Pending'
+        && incoming().source == 'landing_page'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && existsAfter(/databases/$(database)/documents/distributor_status/$(referenceNumber));
+
+      allow get: if isValidRefNumber(referenceNumber) && isAdmin();
+      allow list: if isAdmin();
+
+      // Action 1: Admin status / KYC verification / credential assignment update
+      // Action 2: One-shot atomic KYC submission strictly for Approved applicants without prior submission
+      allow update: if isValidRefNumber(referenceNumber)
+        && isValidDistributorApplication(incoming())
+        && (
+          (isAdmin()
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'kycStatus', 'distributorId', 'distributorPassword', 'updatedAt'])
+            && incoming().referenceNumber == existing().referenceNumber
+            && incoming().createdAt == existing().createdAt
+            && incoming().source == existing().source
+            && incoming().fullName == existing().fullName
+            && incoming().mobileNumber == existing().mobileNumber
+            && incoming().email == existing().email
+            && incoming().cityArea == existing().cityArea
+            && incoming().businessExperience == existing().businessExperience
+            && incoming().updatedAt == request.time)
+          ||
+          (isApprovedStatus(existing().status)
+            && (!('kycStatus' in existing()) || existing().kycStatus != 'Submitted')
+            && (!('kycStatus' in existing()) || existing().kycStatus != 'Verified')
+            && incoming().diff(existing()).affectedKeys().hasOnly(['documents', 'kycStatus', 'updatedAt'])
+            && incoming().kycStatus == 'Submitted'
+            && isValidKycDocuments(incoming().documents)
+            && incoming().documents.uploadedAt == request.time
+            && incoming().updatedAt == request.time
+            && getAfter(/databases/$(database)/documents/distributor_status/$(referenceNumber)).data.kycStatus == 'Submitted')
+        );
+
+      allow delete: if isValidRefNumber(referenceNumber) && isAdmin();
+    }
+
+    // Status tracker keyed by exact HT-DIST-XXXXX referenceNumber (no phone/email/KYC URLs, no list scraping)
+    match /distributor_status/{referenceNumber} {
+      allow get: if isValidRefNumber(referenceNumber);
+      allow list: if false;
+
+      allow create: if isValidRefNumber(referenceNumber)
+        && hasExactStatusCreateKeys(incoming())
+        && isValidDistributorStatus(incoming())
+        && incoming().referenceNumber == referenceNumber
+        && incoming().status == 'Pending'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && existsAfter(/databases/$(database)/documents/distributor_applications/$(referenceNumber))
+        && getAfter(/databases/$(database)/documents/distributor_applications/$(referenceNumber)).data.fullName == incoming().fullName
+        && getAfter(/databases/$(database)/documents/distributor_applications/$(referenceNumber)).data.cityArea == incoming().cityArea
+        && getAfter(/databases/$(database)/documents/distributor_applications/$(referenceNumber)).data.status == incoming().status;
+
+      allow update: if isValidRefNumber(referenceNumber)
+        && isValidDistributorStatus(incoming())
+        && (
+          (isAdmin()
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'kycStatus', 'distributorId', 'distributorPassword', 'updatedAt'])
+            && incoming().referenceNumber == existing().referenceNumber
+            && incoming().fullName == existing().fullName
+            && incoming().cityArea == existing().cityArea
+            && incoming().createdAt == existing().createdAt
+            && incoming().updatedAt == request.time)
+          ||
+          (isApprovedStatus(existing().status)
+            && (!('kycStatus' in existing()) || existing().kycStatus != 'Submitted')
+            && (!('kycStatus' in existing()) || existing().kycStatus != 'Verified')
+            && incoming().diff(existing()).affectedKeys().hasOnly(['kycStatus', 'updatedAt'])
+            && incoming().kycStatus == 'Submitted'
+            && incoming().updatedAt == request.time
+            && getAfter(/databases/$(database)/documents/distributor_applications/$(referenceNumber)).data.kycStatus == 'Submitted')
+        );
+
+      allow delete: if isValidRefNumber(referenceNumber) && isAdmin();
+    }
+  }
+}

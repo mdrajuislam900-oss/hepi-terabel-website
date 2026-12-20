@@ -1,0 +1,39 @@
+rules_version = '2';
+
+// Deploy these rules in Firebase Console -> Storage -> Rules for project: hepi-terabel
+service firebase.storage {
+  match /b/{bucket}/o {
+    function isValidRefNumber(ref) {
+      return ref.matches('^HT-DIST-[0-9]{5}$');
+    }
+
+    function isAllowedKycFileName(fileName) {
+      return fileName.matches('^(aadhaar|pan|voter|education)\\.(jpg|jpeg|png|pdf)$');
+    }
+
+    function isAllowedContentType() {
+      return request.resource.contentType in ['image/jpeg', 'image/png', 'application/pdf'];
+    }
+
+    function isAdmin() {
+      return request.auth != null
+        && request.auth.token.email_verified == true
+        && request.auth.token.email == 'mdrajuislam900@gmail.com';
+    }
+
+    // Default deny
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+
+    // KYC documents — write allowed once per approved file slot (<= 5 MB, JPG/PNG/PDF); read restricted to admin
+    match /distributor_kyc/{referenceNumber}/{fileName} {
+      allow read: if isAdmin();
+      allow create: if isValidRefNumber(referenceNumber)
+        && isAllowedKycFileName(fileName)
+        && isAllowedContentType()
+        && request.resource.size <= 5 * 1024 * 1024;
+      allow update, delete: if isAdmin();
+    }
+  }
+}
