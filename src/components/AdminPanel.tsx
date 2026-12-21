@@ -1,6 +1,8 @@
 import {
   AlertCircle,
   ArrowLeft,
+  Bike,
+  Car,
   Check,
   CheckCircle2,
   Clock,
@@ -13,12 +15,14 @@ import {
   LogOut,
   Mail,
   MapPin,
+  Percent,
   Phone,
   Search,
   Settings,
   ShieldCheck,
   Star,
   Users,
+  Wallet,
   X,
   XCircle,
   ZoomIn,
@@ -43,6 +47,12 @@ import {
   updateDistributorApplicationStatus,
   verifyAndActivateDistributor,
 } from '../lib/firebase';
+import { CaptainsTab } from './admin/CaptainsTab';
+import { FaresTab } from './admin/FaresTab';
+import { RatingsModerationTab } from './admin/RatingsModerationTab';
+import { RidesTab } from './admin/RidesTab';
+import { UsersTab } from './admin/UsersTab';
+import { WithdrawalsTab } from './admin/WithdrawalsTab';
 
 interface AdminPanelProps {
   liveStats: LiveAppStats;
@@ -50,7 +60,26 @@ interface AdminPanelProps {
 }
 
 type StatusFilter = 'all' | 'Pending' | 'Approved' | 'Rejected';
-type AdminSectionTab = 'applications' | 'config';
+type AdminSectionTab =
+  | 'applications'
+  | 'config'
+  | 'users'
+  | 'captains'
+  | 'rides'
+  | 'fares'
+  | 'withdrawals'
+  | 'ratings';
+
+const ADMIN_TABS: { key: AdminSectionTab; label: string; icon: typeof Users }[] = [
+  { key: 'applications', label: 'Distributors', icon: FileImage },
+  { key: 'users', label: 'Users / Riders', icon: Users },
+  { key: 'captains', label: 'Captains & KYC', icon: Bike },
+  { key: 'rides', label: 'Rides', icon: Car },
+  { key: 'fares', label: 'Fares & Comm.', icon: Percent },
+  { key: 'withdrawals', label: 'Withdrawals', icon: Wallet },
+  { key: 'ratings', label: 'Ratings', icon: Star },
+  { key: 'config', label: 'App Updates', icon: Settings },
+];
 
 const KYC_SLOTS: { key: KycDocSlot; label: string }[] = [
   { key: 'aadhaar', label: 'Aadhaar Card' },
@@ -646,33 +675,34 @@ export function AdminPanel({ liveStats, onExit }: AdminPanelProps) {
           })}
         </section>
 
-        {/* Main Section Switcher */}
-        <div className="flex items-center gap-2 p-1 rounded-2xl bg-white border border-[#E5E5DF] w-full sm:w-fit">
-          <button
-            type="button"
-            onClick={() => setActiveTab('applications')}
-            className={`flex-1 sm:flex-initial inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl text-sm font-bold transition-colors cursor-pointer ${
-              activeTab === 'applications'
-                ? 'bg-[#111111] text-[#FFD600]'
-                : 'text-neutral-700 hover:text-[#111111]'
-            }`}
-          >
-            <FileImage className="w-4 h-4" />
-            Distributor Applications
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab('config')}
-            className={`flex-1 sm:flex-initial inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl text-sm font-bold transition-colors cursor-pointer ${
-              activeTab === 'config'
-                ? 'bg-[#111111] text-[#FFD600]'
-                : 'text-neutral-700 hover:text-[#111111]'
-            }`}
-          >
-            <Settings className="w-4 h-4" />
-            App Update Controls
-          </button>
-        </div>
+        {/* Scrollable 8-Tab Navigation (Mobile & Desktop friendly) */}
+        <nav
+          aria-label="Admin management sections"
+          className="overflow-x-auto pb-1 -mx-4 px-4 sm:mx-0 sm:px-0"
+        >
+          <div className="inline-flex items-center gap-1.5 p-1.5 rounded-2xl bg-white border border-[#E5E5DF] min-w-max">
+            {ADMIN_TABS.map((tab) => {
+              const Icon = tab.icon;
+              const isActive = activeTab === tab.key;
+              return (
+                <button
+                  key={tab.key}
+                  type="button"
+                  onClick={() => setActiveTab(tab.key)}
+                  aria-current={isActive ? 'page' : undefined}
+                  className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs sm:text-sm font-bold whitespace-nowrap transition-colors cursor-pointer shrink-0 ${
+                    isActive
+                      ? 'bg-[#111111] text-[#FFD600]'
+                      : 'text-neutral-700 hover:bg-[#F7F7F4] hover:text-[#111111]'
+                  }`}
+                >
+                  <Icon className="w-4 h-4 shrink-0" />
+                  {tab.label}
+                </button>
+              );
+            })}
+          </div>
+        </nav>
 
         {/* Tab 1: Applications & Base64 KYC Viewer */}
         {activeTab === 'applications' && (
@@ -1215,6 +1245,40 @@ export function AdminPanel({ liveStats, onExit }: AdminPanelProps) {
               </div>
             </div>
           </div>
+        )}
+
+        {/* Tab 3: Users / Riders */}
+        {activeTab === 'users' && (
+          <UsersTab copiedKey={copiedKey} onCopied={handleCopied} showToast={showToast} />
+        )}
+
+        {/* Tab 4: Captains & KYC */}
+        {activeTab === 'captains' && (
+          <CaptainsTab
+            copiedKey={copiedKey}
+            onCopied={handleCopied}
+            showToast={showToast}
+            onPreviewDoc={(doc) => {
+              setPreviewZoom(1);
+              setPreviewDoc(doc);
+            }}
+          />
+        )}
+
+        {/* Tab 5: Rides */}
+        {activeTab === 'rides' && <RidesTab />}
+
+        {/* Tab 6: Fare Rates & Commission */}
+        {activeTab === 'fares' && <FaresTab showToast={showToast} />}
+
+        {/* Tab 7: Withdrawals & Payments */}
+        {activeTab === 'withdrawals' && (
+          <WithdrawalsTab copiedKey={copiedKey} onCopied={handleCopied} showToast={showToast} />
+        )}
+
+        {/* Tab 8: Ratings & Comments Moderation */}
+        {activeTab === 'ratings' && (
+          <RatingsModerationTab liveStats={liveStats} showToast={showToast} />
         )}
       </main>
 
