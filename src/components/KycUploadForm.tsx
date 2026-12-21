@@ -4,13 +4,17 @@ import { KYC_UPLOAD_LIMITS } from '../config/appConfig';
 import {
   compressImageToBase64,
   type KycDocSlot,
+  type KycDocumentsPayload,
+  type KycReviewsMap,
   uploadDistributorKycDocuments,
   validateKycFile,
 } from '../lib/firebase';
 
 interface KycUploadFormProps {
   referenceNumber: string;
-  onSuccess: () => void;
+  kycReviews?: KycReviewsMap;
+  isReupload?: boolean;
+  onSuccess: (updatedSlots: KycDocSlot[]) => void;
 }
 
 interface PreparedDoc {
@@ -44,12 +48,25 @@ function formatFileSize(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-export function KycUploadForm({ referenceNumber, onSuccess }: KycUploadFormProps) {
+export function KycUploadForm({
+  referenceNumber,
+  kycReviews = {},
+  isReupload = false,
+  onSuccess,
+}: KycUploadFormProps) {
   const [docs, setDocs] = useState<Partial<Record<KycDocSlot, PreparedDoc>>>({});
   const [compressing, setCompressing] = useState<Partial<Record<KycDocSlot, boolean>>>({});
   const [errors, setErrors] = useState<Partial<Record<KycDocSlot, string>>>({});
   const [uploading, setUploading] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
+
+  const rejectedSlots = DOC_FIELDS.filter((f) => kycReviews[f.id]?.status === 'rejected').map(
+    (f) => f.id,
+  );
+  const fieldsToRender =
+    isReupload && rejectedSlots.length > 0
+      ? DOC_FIELDS.filter((f) => rejectedSlots.includes(f.id))
+      : DOC_FIELDS;
 
   const isAnyCompressing = Object.values(compressing).some(Boolean);
 
@@ -102,7 +119,7 @@ export function KycUploadForm({ referenceNumber, onSuccess }: KycUploadFormProps
     setSubmitError(null);
 
     const nextErrors: Partial<Record<KycDocSlot, string>> = {};
-    for (const field of DOC_FIELDS) {
+    for (const field of fieldsToRender) {
       if (!docs[field.id]?.dataUrl) {
         nextErrors[field.id] = `Please select your ${field.label} image.`;
       }
@@ -113,14 +130,20 @@ export function KycUploadForm({ referenceNumber, onSuccess }: KycUploadFormProps
       return;
     }
 
+    const payload: Partial<KycDocumentsPayload> = {};
+    const updatedSlots: KycDocSlot[] = [];
+    for (const field of fieldsToRender) {
+      const entry = docs[field.id];
+      if (entry?.dataUrl) {
+        payload[field.id] = entry.dataUrl;
+        updatedSlots.push(field.id);
+      }
+    }
+
     setUploading(true);
     try {
-      await uploadDistributorKycDocuments(referenceNumber, {
-        aadhaar: docs.aadhaar!.dataUrl,
-        pan: docs.pan!.dataUrl,
-        voterId: docs.voterId!.dataUrl,
-      });
-      onSuccess();
+      await uploadDistributorKycDocuments(referenceNumber, payload);
+      onSuccess(updatedSlots);
     } catch (error) {
       console.error('KYC document save failed:', error);
       const reason = error instanceof Error ? error.message : String(error);
@@ -138,7 +161,9 @@ export function KycUploadForm({ referenceNumber, onSuccess }: KycUploadFormProps
     >
       <div className="space-y-1">
         <h5 className="font-display text-lg font-extrabold text-[#111111]">
-          Upload Required KYC Documents
+          {isReupload && rejectedSlots.length > 0
+            ? 'Re-upload Rejected KYC Document(s)'
+            : 'Upload Required KYC Documents'}
         </h5>
         <p className="text-xs text-neutral-600">
           Select JPG, PNG, or WebP photos. Each image is automatically resized and compressed in your browser (under ~150 KB) for fast submission.
@@ -156,10 +181,11 @@ export function KycUploadForm({ referenceNumber, onSuccess }: KycUploadFormProps
       )}
 
       <div className="space-y-3.5">
-        {DOC_FIELDS.map((field) => {
+        {fieldsToRender.map((field) => {
           const prepared = docs[field.id];
           const busy = Boolean(compressing[field.id]);
           const error = errors[field.id];
+          const review = kycReviews[field.id];
           const inputId = `kyc_${field.id}`;
 
           return (
@@ -175,6 +201,12 @@ export function KycUploadForm({ referenceNumber, onSuccess }: KycUploadFormProps
                   </span>
                 )}
               </div>
+
+              {review?.status === 'rejected' && review.reason && (
+                <div className="px-3 py-2 rounded-lg bg-red-50 border border-red-200 text-[11px] text-red-900">
+                  <strong className="font-bold">Rejection reason:</strong> {review.reason}
+                </div>
+              )}
 
               {busy ? (
                 <div className="flex items-center gap-3 px-4 py-3.5 rounded-xl bg-[#FFF9D6] border border-[#FFD600] text-xs font-semibold text-[#111111]">
@@ -217,7 +249,9 @@ export function KycUploadForm({ referenceNumber, onSuccess }: KycUploadFormProps
                 >
                   <UploadCloud className="w-5 h-5 text-[#111111] shrink-0" />
                   <div className="min-w-0 flex-1">
-                    <p className="text-xs font-bold text-[#111111]">Choose image</p>
+                    <p className="text-xs font-bold text-[#111111]">
+                      {isReupload ? 'Choose corrected image' : 'Choose image'}
+                    </p>
                     <p className="text-[11px] text-neutral-500 truncate">{field.hint}</p>
                   </div>
                   <input
@@ -250,7 +284,9 @@ export function KycUploadForm({ referenceNumber, onSuccess }: KycUploadFormProps
         ) : (
           <>
             <UploadCloud className="w-4 h-4" />
-            Submit KYC Documents
+            {isReupload && rejectedSlots.length > 0
+              ? 'Submit Re-uploaded Documents'
+              : 'Submit KYC Documents'}
           </>
         )}
       </button>

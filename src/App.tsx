@@ -5,6 +5,7 @@
 
 import { ArrowDownRight, Download } from 'lucide-react';
 import { useEffect, useState } from 'react';
+import { AdminPanel } from './components/AdminPanel';
 import { DistributorFormSection } from './components/DistributorFormSection';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { Footer } from './components/Footer';
@@ -29,14 +30,49 @@ const INITIAL_LIVE_STATS: LiveAppStats = {
   ratingCount: 0,
 };
 
+function isAdminRouteActive(): boolean {
+  if (typeof window === 'undefined') return false;
+  return (
+    window.location.hash.toLowerCase() === '#admin' ||
+    window.location.pathname.replace(/\/+$/, '').toLowerCase() === '/admin'
+  );
+}
+
 export default function App() {
   const [activeModal, setActiveModal] = useState<ActiveModal>(null);
+  const [showAdmin, setShowAdmin] = useState<boolean>(isAdminRouteActive);
   const [liveStats, setLiveStats] = useState<LiveAppStats>(INITIAL_LIVE_STATS);
 
   useEffect(() => {
     const unsubscribe = subscribeToLiveAppStats(setLiveStats);
     return unsubscribe;
   }, []);
+
+  useEffect(() => {
+    const syncRoute = () => setShowAdmin(isAdminRouteActive());
+    window.addEventListener('hashchange', syncRoute);
+    window.addEventListener('popstate', syncRoute);
+    return () => {
+      window.removeEventListener('hashchange', syncRoute);
+      window.removeEventListener('popstate', syncRoute);
+    };
+  }, []);
+
+  const openAdmin = () => {
+    window.location.hash = '#admin';
+    setShowAdmin(true);
+    window.scrollTo({ top: 0, behavior: 'auto' });
+  };
+
+  const exitAdmin = () => {
+    if (window.location.pathname.replace(/\/+$/, '').toLowerCase() === '/admin') {
+      window.history.pushState({}, '', '/');
+    } else if (window.location.hash.toLowerCase() === '#admin') {
+      window.history.pushState({}, '', window.location.pathname + window.location.search);
+    }
+    setShowAdmin(false);
+    window.scrollTo({ top: 0, behavior: 'auto' });
+  };
 
   const handleDownloadClick = () => {
     void incrementDownloadCount();
@@ -60,10 +96,18 @@ export default function App() {
     target?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   };
 
+  if (showAdmin) {
+    return (
+      <ErrorBoundary>
+        <AdminPanel liveStats={liveStats} onExit={exitAdmin} />
+      </ErrorBoundary>
+    );
+  }
+
   return (
     <ErrorBoundary>
       <div id="home" className="min-h-screen flex flex-col bg-white text-[#111111]">
-        <Header onDownloadClick={handleDownloadClick} />
+        <Header onDownloadClick={handleDownloadClick} onAdminClick={openAdmin} />
 
         <main className="flex-1">
           {/* Hero Section */}
@@ -138,6 +182,7 @@ export default function App() {
         <Footer
           onDownloadClick={handleDownloadClick}
           onPrivacyClick={() => setActiveModal('privacy')}
+          onAdminClick={openAdmin}
         />
 
         {activeModal === 'download' && (

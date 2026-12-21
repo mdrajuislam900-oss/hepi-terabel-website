@@ -822,19 +822,37 @@ export function DistributorFormSection() {
                         )}
 
                         {isApproved && trackResult.kycStatus === 'Rejected' && (
-                          <div
-                            role="alert"
-                            className="rounded-2xl bg-red-50 border-2 border-red-300 text-red-950 p-5 sm:p-6 flex items-start gap-3.5"
-                          >
-                            <XCircle className="w-6 h-6 shrink-0 mt-0.5 text-red-700" />
-                            <div className="space-y-1">
-                              <h5 className="font-display text-base font-extrabold">
-                                KYC Documents Need Attention
-                              </h5>
-                              <p className="text-sm text-red-900 leading-relaxed">
-                                Your uploaded KYC documents could not be verified. Please contact support with Reference Number {trackResult.referenceNumber}.
-                              </p>
+                          <div className="space-y-4">
+                            <div
+                              role="alert"
+                              className="rounded-2xl bg-red-50 border-2 border-red-300 text-red-950 p-5 sm:p-6 flex items-start gap-3.5"
+                            >
+                              <XCircle className="w-6 h-6 shrink-0 mt-0.5 text-red-700" />
+                              <div className="space-y-1">
+                                <h5 className="font-display text-base font-extrabold">
+                                  KYC Documents Need Re-upload
+                                </h5>
+                                <p className="text-sm text-red-900 leading-relaxed">
+                                  One or more uploaded documents were rejected by our team. Please check the reason(s) below and re-upload the corrected photo(s).
+                                </p>
+                              </div>
                             </div>
+
+                            <KycUploadForm
+                              referenceNumber={trackResult.referenceNumber}
+                              kycReviews={trackResult.kycReviews}
+                              isReupload
+                              onSuccess={(updatedSlots) =>
+                                setTrackResult((prev) => {
+                                  if (!prev) return prev;
+                                  const nextReviews = { ...prev.kycReviews };
+                                  for (const slot of updatedSlots) {
+                                    nextReviews[slot] = { status: 'pending', reason: '', updatedAt: new Date() };
+                                  }
+                                  return { ...prev, kycStatus: 'Submitted', kycReviews: nextReviews };
+                                })
+                              }
+                            />
                           </div>
                         )}
 
@@ -842,6 +860,7 @@ export function DistributorFormSection() {
                           (trackResult.kycStatus === null || trackResult.kycStatus === 'Pending') && (
                             <KycUploadForm
                               referenceNumber={trackResult.referenceNumber}
+                              kycReviews={trackResult.kycReviews}
                               onSuccess={() =>
                                 setTrackResult((prev) =>
                                   prev ? { ...prev, kycStatus: 'Submitted' } : prev,

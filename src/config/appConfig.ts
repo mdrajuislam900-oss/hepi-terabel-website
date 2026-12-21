@@ -15,6 +15,10 @@ export const APP_CONFIG = {
   supportEmail: 'mdrajuislam900@gmail.com',
   supportEmailHref: 'mailto:mdrajuislam900@gmail.com',
   whatsappUrl: 'https://wa.me/916294363152',
+  // Verified Firebase Auth admin account (Google Sign-In).
+  adminEmail: 'mdrajuislam900@gmail.com',
+  // Exact RTDB path matching Android app admin login credentials.
+  adminCredentialsRtdbPath: 'app_config/admin_auth',
 } as const;
 
 /**

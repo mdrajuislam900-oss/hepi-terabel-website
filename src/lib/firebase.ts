@@ -1,5 +1,12 @@
 import { initializeApp } from 'firebase/app';
-import { getAuth } from 'firebase/auth';
+import {
+  getAuth,
+  GoogleAuthProvider,
+  onAuthStateChanged,
+  signInWithPopup,
+  signOut,
+  type User,
+} from 'firebase/auth';
 import {
   get as rtdbGet,
   getDatabase,
@@ -22,11 +29,13 @@ export const auth = getAuth(app);
 
 export const DISTRIBUTOR_COLLECTION = 'distributor_applications';
 export const DISTRIBUTOR_STATUS_COLLECTION = 'distributor_status';
+export const DISTRIBUTORS_COLLECTION = 'distributors';
 export const DISTRIBUTOR_PHONES_COLLECTION = 'distributor_phones';
 export const DISTRIBUTOR_EMAILS_COLLECTION = 'distributor_emails';
 export const APP_DOWNLOADS_PATH = 'app_stats/downloads';
 export const APP_TOTAL_USERS_PATH = 'app_stats/total_users';
 export const APP_RATING_PATH = 'app_stats/rating';
+export const APP_CONFIG_PATH = 'app_config';
 export const USERS_COLLECTION = 'users';
 export const RATINGS_COLLECTION = 'ratings';
 
@@ -57,6 +66,16 @@ export function toSafeEmailKey(rawEmail: string): string {
 
 export type NormalizedApplicationStatus = 'Pending' | 'Approved' | 'Rejected';
 export type KycStatusValue = 'Pending' | 'Submitted' | 'Verified' | 'Rejected' | null;
+export type KycDocSlot = 'aadhaar' | 'pan' | 'voterId';
+export type KycDocDecision = 'pending' | 'approved' | 'rejected';
+
+export interface KycDocReview {
+  status: KycDocDecision;
+  reason: string;
+  updatedAt: Date | null;
+}
+
+export type KycReviewsMap = Partial<Record<KycDocSlot, KycDocReview>>;
 
 export interface DistributorApplicationInput {
   fullName: string;
@@ -75,13 +94,38 @@ export interface DistributorStatusResult {
   cityArea: string;
   status: NormalizedApplicationStatus;
   kycStatus: KycStatusValue;
+  kycReviews: KycReviewsMap;
+  rejectionReason: string | null;
   distributorId: string | null;
   distributorPassword: string | null;
   createdAt: Date | null;
   updatedAt: Date | null;
 }
 
-export type KycDocSlot = 'aadhaar' | 'pan' | 'voterId';
+export interface AdminDistributorRecord {
+  referenceId: string;
+  fullName: string;
+  phone: string;
+  email: string;
+  city: string;
+  district: string;
+  cityArea: string;
+  businessExperience: string;
+  status: NormalizedApplicationStatus;
+  kycStatus: KycStatusValue;
+  rejectionReason: string | null;
+  distributorId: string | null;
+  distributorPassword: string | null;
+  documents: {
+    aadhaar: string | null;
+    pan: string | null;
+    voterId: string | null;
+    uploadedAt: Date | null;
+  };
+  kycReviews: KycReviewsMap;
+  createdAt: Date | null;
+  updatedAt: Date | null;
+}
 
 export interface KycDocumentsPayload {
   aadhaar: string;
@@ -92,6 +136,116 @@ export interface KycDocumentsPayload {
 export interface CompressedKycImage {
   dataUrl: string;
   approxBytes: number;
+}
+
+export interface AppUpdateConfig {
+  latestVersionCode: number;
+  forceUpdate: boolean;
+  updatedAt: Date | null;
+}
+
+export function isVerifiedAdminUser(user: User | null): boolean {
+  return Boolean(
+    user &&
+      user.emailVerified &&
+      user.email?.trim().toLowerCase() === APP_CONFIG.adminEmail.toLowerCase(),
+  );
+}
+
+export function subscribeToAuthState(onChange: (user: User | null) => void): () => void {
+  return onAuthStateChanged(auth, onChange);
+}
+
+export async function signInAdminWithGoogle(): Promise<User> {
+  const provider = new GoogleAuthProvider();
+  provider.setCustomParameters({ prompt: 'select_account' });
+  const cred = await signInWithPopup(auth, provider);
+  if (!isVerifiedAdminUser(cred.user)) {
+    await signOut(auth);
+    throw new Error('This Google account is not authorized as a Hepi Terabel admin.');
+  }
+  return cred.user;
+}
+
+export async function signOutAdmin(): Promise<void> {
+  await signOut(auth);
+}
+
+export async function authenticateAdminWithRtdb(
+  adminIdentifier: string,
+  password: string,
+): Promise<{ ok: true; adminId: string; updatedAt: number | null } | { ok: false; message: string }> {
+  const trimmedIdentifier = adminIdentifier.trim().toLowerCase();
+  if (!trimmedIdentifier || !password) {
+    return { ok: false, message: 'Enter both your Admin ID (or Email) and password.' };
+  }
+
+  const configuredPath = APP_CONFIG.adminCredentialsRtdbPath.trim();
+  if (!configuredPath) {
+    return {
+      ok: false,
+      message: 'Admin authentication path is not configured.',
+    };
+  }
+
+  try {
+    const snap = await rtdbGet(dbRef(rtdb, configuredPath));
+    if (!snap.exists()) {
+      return { ok: false, message: 'Admin credentials record was not found at /app_config/admin_auth.' };
+    }
+    const data = snap.val() as Record<string, unknown>;
+    const storedAdminId = typeof data.adminId === 'string' ? data.adminId.trim() : '';
+    const storedAdminEmail = typeof data.adminEmail === 'string' ? data.adminEmail.trim() : '';
+    const storedAdminPassword = typeof data.adminPassword === 'string' ? data.adminPassword : '';
+    const updatedAt =
+      typeof data.updatedAt === 'number' && Number.isFinite(data.updatedAt) ? data.updatedAt : null;
+
+    const identifierMatches =
+      (storedAdminId !== '' && trimmedIdentifier === storedAdminId.toLowerCase()) ||
+      (storedAdminEmail !== '' && trimmedIdentifier === storedAdminEmail.toLowerCase());
+
+    if (storedAdminPassword && identifierMatches && password === storedAdminPassword) {
+      return {
+        ok: true,
+        adminId: storedAdminId || storedAdminEmail,
+        updatedAt,
+      };
+    }
+    return { ok: false, message: 'Invalid Admin ID/Email or password.' };
+  } catch (error) {
+    const { code, message } = formatFirebaseError(error);
+    console.error('RTDB admin credential check failed:', { code, message, error });
+    return { ok: false, message: code ? `[${code}] ${message}` : message };
+  }
+}
+
+export function resolveKycImageSrc(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+
+  if (trimmed.startsWith('data:image/') || trimmed.startsWith('data:application/pdf')) {
+    return trimmed;
+  }
+  if (trimmed.startsWith('https://') || trimmed.startsWith('http://')) {
+    return trimmed;
+  }
+
+  // Raw Base64 string without data: prefix
+  const cleanBase64 = trimmed.replace(/\s+/g, '');
+  if (cleanBase64.length < 32) return null;
+
+  let mime = 'image/jpeg';
+  if (cleanBase64.startsWith('iVBOR')) {
+    mime = 'image/png';
+  } else if (cleanBase64.startsWith('UklGR')) {
+    mime = 'image/webp';
+  } else if (cleanBase64.startsWith('R0lGOD')) {
+    mime = 'image/gif';
+  } else if (cleanBase64.startsWith('JVBER')) {
+    mime = 'application/pdf';
+  }
+  return `data:${mime};base64,${cleanBase64}`;
 }
 
 function formatFirebaseError(error: unknown): { code: string; message: string } {
@@ -133,7 +287,7 @@ async function generateUniqueReferenceNumber(): Promise<string> {
 
 function normalizeStatus(raw: unknown): NormalizedApplicationStatus {
   const value = String(raw ?? '').trim().toLowerCase();
-  if (value === 'approved') return 'Approved';
+  if (value === 'approved' || value === 'active') return 'Approved';
   if (value === 'rejected') return 'Rejected';
   return 'Pending';
 }
@@ -145,6 +299,40 @@ function normalizeKycStatus(raw: unknown): KycStatusValue {
   if (value === 'rejected') return 'Rejected';
   if (value === 'pending') return 'Pending';
   return null;
+}
+
+function normalizeDocDecision(raw: unknown): KycDocDecision {
+  const value = String(raw ?? '').trim().toLowerCase();
+  if (value === 'approved' || value === 'verified') return 'approved';
+  if (value === 'rejected') return 'rejected';
+  return 'pending';
+}
+
+function parseKycReviews(raw: unknown): KycReviewsMap {
+  if (!raw || typeof raw !== 'object') return {};
+  const obj = raw as Record<string, unknown>;
+  const result: KycReviewsMap = {};
+  const slotMap: { key: KycDocSlot; aliases: string[] }[] = [
+    { key: 'aadhaar', aliases: ['aadhaar', 'aadhaarUrl'] },
+    { key: 'pan', aliases: ['pan', 'panUrl'] },
+    { key: 'voterId', aliases: ['voterId', 'voter', 'voterUrl'] },
+  ];
+
+  for (const { key, aliases } of slotMap) {
+    for (const alias of aliases) {
+      const entry = obj[alias];
+      if (entry && typeof entry === 'object') {
+        const rec = entry as Record<string, unknown>;
+        result[key] = {
+          status: normalizeDocDecision(rec.status),
+          reason: String(rec.reason ?? '').trim(),
+          updatedAt: parseTimestamp(rec.updatedAt),
+        };
+        break;
+      }
+    }
+  }
+  return result;
 }
 
 function parseTimestamp(raw: unknown): Date | null {
@@ -269,7 +457,6 @@ export async function compressImageToBase64(file: File): Promise<CompressedKycIm
       canvas.width = targetWidth;
       canvas.height = targetHeight;
 
-      // White background prevents transparent PNG regions from turning black in JPEG output
       ctx.fillStyle = '#FFFFFF';
       ctx.fillRect(0, 0, targetWidth, targetHeight);
       ctx.drawImage(img, 0, 0, targetWidth, targetHeight);
@@ -310,7 +497,6 @@ export async function submitDistributorApplication(
     throw new Error('Enter a valid email address.');
   }
 
-  // Pre-check duplicate mobile number and email address in RTDB
   const [phoneCheck, emailCheck] = await Promise.allSettled([
     rtdbGet(dbRef(rtdb, `${DISTRIBUTOR_PHONES_COLLECTION}/${phone}`)),
     rtdbGet(dbRef(rtdb, `${DISTRIBUTOR_EMAILS_COLLECTION}/${safeEmailKey}`)),
@@ -446,6 +632,12 @@ export async function trackApplicationStatus(
 
   const rawDistId = String(statusData.distributorId ?? appData.distributorId ?? '').trim();
   const rawDistPass = String(statusData.distributorPassword ?? appData.distributorPassword ?? '').trim();
+  const rawRejection = String(statusData.rejectionReason ?? appData.rejectionReason ?? '').trim();
+
+  const mergedReviews = {
+    ...parseKycReviews(appData.kycReviews),
+    ...parseKycReviews(statusData.kycReviews),
+  };
 
   return {
     referenceNumber: String(
@@ -461,6 +653,8 @@ export async function trackApplicationStatus(
     cityArea: formatLocationDisplay(rawCity, rawDistrict, rawCityArea),
     status: normalizeStatus(statusData.status ?? appData.status),
     kycStatus: normalizeKycStatus(rawKycStatus),
+    kycReviews: mergedReviews,
+    rejectionReason: rawRejection || null,
     distributorId: rawDistId || null,
     distributorPassword: rawDistPass || null,
     createdAt: parseTimestamp(statusData.createdAt ?? appData.createdAt),
@@ -470,40 +664,327 @@ export async function trackApplicationStatus(
 
 export async function uploadDistributorKycDocuments(
   rawReferenceNumber: string,
-  documents: KycDocumentsPayload,
+  documents: Partial<KycDocumentsPayload>,
 ): Promise<void> {
   const referenceId = rawReferenceNumber.trim().toUpperCase();
   if (!APPLICATION_LIMITS.referenceNumberPattern.test(referenceId)) {
     throw new Error('Invalid reference number.');
   }
 
-  if (
-    !documents.aadhaar.startsWith('data:image/') ||
-    !documents.pan.startsWith('data:image/') ||
-    !documents.voterId.startsWith('data:image/')
-  ) {
-    throw new Error('All three KYC images (Aadhaar, PAN, and Voter ID) are required.');
+  const entries = (Object.entries(documents) as [KycDocSlot, string | undefined][]).filter(
+    (entry): entry is [KycDocSlot, string] =>
+      typeof entry[1] === 'string' && entry[1].startsWith('data:image/'),
+  );
+
+  if (entries.length === 0) {
+    throw new Error('Please select at least one valid KYC image to submit.');
   }
 
   const timestamp = rtdbServerTimestamp();
   const updates: Record<string, unknown> = {
-    [`${DISTRIBUTOR_COLLECTION}/${referenceId}/documents`]: {
-      aadhaar: documents.aadhaar,
-      pan: documents.pan,
-      voterId: documents.voterId,
-      uploadedAt: timestamp,
-    },
+    [`${DISTRIBUTOR_COLLECTION}/${referenceId}/documents/uploadedAt`]: timestamp,
     [`${DISTRIBUTOR_COLLECTION}/${referenceId}/kycStatus`]: 'Submitted',
     [`${DISTRIBUTOR_COLLECTION}/${referenceId}/updatedAt`]: timestamp,
     [`${DISTRIBUTOR_STATUS_COLLECTION}/${referenceId}/kycStatus`]: 'Submitted',
     [`${DISTRIBUTOR_STATUS_COLLECTION}/${referenceId}/updatedAt`]: timestamp,
   };
 
+  for (const [slot, dataUrl] of entries) {
+    updates[`${DISTRIBUTOR_COLLECTION}/${referenceId}/documents/${slot}`] = dataUrl;
+    updates[`${DISTRIBUTOR_COLLECTION}/${referenceId}/kycReviews/${slot}`] = {
+      status: 'pending',
+      reason: '',
+      updatedAt: timestamp,
+    };
+    updates[`${DISTRIBUTOR_STATUS_COLLECTION}/${referenceId}/kycReviews/${slot}`] = {
+      status: 'pending',
+      reason: '',
+      updatedAt: timestamp,
+    };
+  }
+
   try {
     await rtdbUpdate(dbRef(rtdb), updates);
   } catch (error) {
     const { code, message } = formatFirebaseError(error);
     console.error('RTDB KYC update failed:', { code, message, referenceId, error });
+    throw new Error(code ? `[${code}] ${message}` : message);
+  }
+}
+
+export function subscribeToAllDistributorApplications(
+  onChange: (records: AdminDistributorRecord[]) => void,
+  onError?: (message: string) => void,
+): () => void {
+  return onValue(
+    dbRef(rtdb, DISTRIBUTOR_COLLECTION),
+    (snapshot) => {
+      if (!snapshot.exists()) {
+        onChange([]);
+        return;
+      }
+
+      const raw = snapshot.val() as Record<string, unknown>;
+      const list: AdminDistributorRecord[] = [];
+
+      for (const [key, entry] of Object.entries(raw)) {
+        if (!entry || typeof entry !== 'object') continue;
+        const obj = entry as Record<string, unknown>;
+        const docsObj =
+          obj.documents && typeof obj.documents === 'object'
+            ? (obj.documents as Record<string, unknown>)
+            : {};
+
+        const city = String(obj.city ?? '').trim();
+        const district = String(obj.district ?? '').trim();
+        const cityArea = formatLocationDisplay(city, district, String(obj.cityArea ?? '').trim());
+
+        const aadhaar = resolveKycImageSrc(docsObj.aadhaar ?? docsObj.aadhaarUrl);
+        const pan = resolveKycImageSrc(docsObj.pan ?? docsObj.panUrl);
+        const voterId = resolveKycImageSrc(docsObj.voterId ?? docsObj.voter ?? docsObj.voterUrl);
+        const hasAnyDoc = Boolean(aadhaar || pan || voterId);
+
+        const rawDistId = String(obj.distributorId ?? '').trim();
+        const rawDistPass = String(obj.distributorPassword ?? '').trim();
+        const rawRejection = String(obj.rejectionReason ?? '').trim();
+
+        list.push({
+          referenceId: String(obj.referenceId ?? obj.referenceNumber ?? key),
+          fullName: String(obj.fullName ?? '').trim(),
+          phone: String(obj.phone ?? obj.mobileNumber ?? '').trim(),
+          email: String(obj.email ?? '').trim(),
+          city,
+          district,
+          cityArea,
+          businessExperience: String(obj.businessExperience ?? '').trim(),
+          status: normalizeStatus(obj.status),
+          kycStatus: normalizeKycStatus(obj.kycStatus ?? (hasAnyDoc ? 'Submitted' : null)),
+          rejectionReason: rawRejection || null,
+          distributorId: rawDistId || null,
+          distributorPassword: rawDistPass || null,
+          documents: {
+            aadhaar,
+            pan,
+            voterId,
+            uploadedAt: parseTimestamp(docsObj.uploadedAt),
+          },
+          kycReviews: parseKycReviews(obj.kycReviews),
+          createdAt: parseTimestamp(obj.createdAt),
+          updatedAt: parseTimestamp(obj.updatedAt),
+        });
+      }
+
+      list.sort((a, b) => (b.createdAt?.getTime() ?? 0) - (a.createdAt?.getTime() ?? 0));
+      onChange(list);
+    },
+    (error) => {
+      const { code, message } = formatFirebaseError(error);
+      console.error('RTDB admin applications listener failed:', { code, message, error });
+      onError?.(code ? `[${code}] ${message}` : message);
+    },
+  );
+}
+
+export async function updateDistributorApplicationStatus(
+  record: AdminDistributorRecord,
+  nextStatus: 'approved' | 'rejected' | 'pending',
+  rejectionReason = '',
+): Promise<void> {
+  const refId = record.referenceId;
+  const timestamp = rtdbServerTimestamp();
+  const cleanReason = nextStatus === 'rejected' ? rejectionReason.trim().slice(0, 300) : '';
+
+  const updates: Record<string, unknown> = {
+    [`${DISTRIBUTOR_COLLECTION}/${refId}/status`]: nextStatus,
+    [`${DISTRIBUTOR_COLLECTION}/${refId}/rejectionReason`]: cleanReason || null,
+    [`${DISTRIBUTOR_COLLECTION}/${refId}/updatedAt`]: timestamp,
+    [`${DISTRIBUTOR_STATUS_COLLECTION}/${refId}/referenceId`]: refId,
+    [`${DISTRIBUTOR_STATUS_COLLECTION}/${refId}/fullName`]: record.fullName,
+    [`${DISTRIBUTOR_STATUS_COLLECTION}/${refId}/city`]: record.city,
+    [`${DISTRIBUTOR_STATUS_COLLECTION}/${refId}/district`]: record.district,
+    [`${DISTRIBUTOR_STATUS_COLLECTION}/${refId}/cityArea`]: record.cityArea,
+    [`${DISTRIBUTOR_STATUS_COLLECTION}/${refId}/status`]: nextStatus,
+    [`${DISTRIBUTOR_STATUS_COLLECTION}/${refId}/rejectionReason`]: cleanReason || null,
+    [`${DISTRIBUTOR_STATUS_COLLECTION}/${refId}/updatedAt`]: timestamp,
+    [`${DISTRIBUTORS_COLLECTION}/${refId}/referenceId`]: refId,
+    [`${DISTRIBUTORS_COLLECTION}/${refId}/fullName`]: record.fullName,
+    [`${DISTRIBUTORS_COLLECTION}/${refId}/phone`]: record.phone,
+    [`${DISTRIBUTORS_COLLECTION}/${refId}/email`]: record.email,
+    [`${DISTRIBUTORS_COLLECTION}/${refId}/city`]: record.city,
+    [`${DISTRIBUTORS_COLLECTION}/${refId}/district`]: record.district,
+    [`${DISTRIBUTORS_COLLECTION}/${refId}/cityArea`]: record.cityArea,
+    [`${DISTRIBUTORS_COLLECTION}/${refId}/status`]: nextStatus,
+    [`${DISTRIBUTORS_COLLECTION}/${refId}/updatedAt`]: timestamp,
+  };
+
+  try {
+    await rtdbUpdate(dbRef(rtdb), updates);
+  } catch (error) {
+    const { code, message } = formatFirebaseError(error);
+    console.error('RTDB status sync failed:', { code, message, refId, error });
+    throw new Error(code ? `[${code}] ${message}` : message);
+  }
+}
+
+export async function reviewSingleKycDocument(
+  record: AdminDistributorRecord,
+  slot: KycDocSlot,
+  decision: 'approved' | 'rejected',
+  reason: string,
+): Promise<void> {
+  const refId = record.referenceId;
+  const timestamp = rtdbServerTimestamp();
+  const cleanReason = decision === 'rejected' ? reason.trim().slice(0, 300) : '';
+
+  const nextReviews: KycReviewsMap = {
+    ...record.kycReviews,
+    [slot]: { status: decision, reason: cleanReason, updatedAt: new Date() },
+  };
+  const anyRejected = (['aadhaar', 'pan', 'voterId'] as KycDocSlot[]).some(
+    (s) => nextReviews[s]?.status === 'rejected',
+  );
+  const nextKycStatus: KycStatusValue = anyRejected
+    ? 'Rejected'
+    : record.kycStatus === 'Verified'
+      ? 'Verified'
+      : 'Submitted';
+
+  const updates: Record<string, unknown> = {
+    [`${DISTRIBUTOR_COLLECTION}/${refId}/kycReviews/${slot}`]: {
+      status: decision,
+      reason: cleanReason,
+      updatedAt: timestamp,
+    },
+    [`${DISTRIBUTOR_COLLECTION}/${refId}/kycStatus`]: nextKycStatus,
+    [`${DISTRIBUTOR_COLLECTION}/${refId}/updatedAt`]: timestamp,
+    [`${DISTRIBUTOR_STATUS_COLLECTION}/${refId}/kycReviews/${slot}`]: {
+      status: decision,
+      reason: cleanReason,
+      updatedAt: timestamp,
+    },
+    [`${DISTRIBUTOR_STATUS_COLLECTION}/${refId}/kycStatus`]: nextKycStatus,
+    [`${DISTRIBUTOR_STATUS_COLLECTION}/${refId}/updatedAt`]: timestamp,
+    [`${DISTRIBUTORS_COLLECTION}/${refId}/kycStatus`]: nextKycStatus,
+    [`${DISTRIBUTORS_COLLECTION}/${refId}/updatedAt`]: timestamp,
+  };
+
+  try {
+    await rtdbUpdate(dbRef(rtdb), updates);
+  } catch (error) {
+    const { code, message } = formatFirebaseError(error);
+    console.error('RTDB KYC doc review failed:', { code, message, refId, slot, error });
+    throw new Error(code ? `[${code}] ${message}` : message);
+  }
+}
+
+export async function verifyAndActivateDistributor(
+  record: AdminDistributorRecord,
+  distributorId: string,
+  distributorPassword: string,
+): Promise<void> {
+  const refId = record.referenceId;
+  const cleanId = distributorId.trim();
+  const cleanPassword = distributorPassword.trim();
+  if (cleanId.length < 3) {
+    throw new Error('Enter a valid Distributor ID (at least 3 characters).');
+  }
+  if (cleanPassword.length < 4) {
+    throw new Error('Enter a Distributor Password (at least 4 characters).');
+  }
+
+  const timestamp = rtdbServerTimestamp();
+  const updates: Record<string, unknown> = {
+    [`${DISTRIBUTOR_COLLECTION}/${refId}/status`]: 'approved',
+    [`${DISTRIBUTOR_COLLECTION}/${refId}/kycStatus`]: 'Verified',
+    [`${DISTRIBUTOR_COLLECTION}/${refId}/distributorId`]: cleanId,
+    [`${DISTRIBUTOR_COLLECTION}/${refId}/distributorPassword`]: cleanPassword,
+    [`${DISTRIBUTOR_COLLECTION}/${refId}/rejectionReason`]: null,
+    [`${DISTRIBUTOR_COLLECTION}/${refId}/updatedAt`]: timestamp,
+    [`${DISTRIBUTOR_STATUS_COLLECTION}/${refId}/referenceId`]: refId,
+    [`${DISTRIBUTOR_STATUS_COLLECTION}/${refId}/fullName`]: record.fullName,
+    [`${DISTRIBUTOR_STATUS_COLLECTION}/${refId}/city`]: record.city,
+    [`${DISTRIBUTOR_STATUS_COLLECTION}/${refId}/district`]: record.district,
+    [`${DISTRIBUTOR_STATUS_COLLECTION}/${refId}/cityArea`]: record.cityArea,
+    [`${DISTRIBUTOR_STATUS_COLLECTION}/${refId}/status`]: 'approved',
+    [`${DISTRIBUTOR_STATUS_COLLECTION}/${refId}/kycStatus`]: 'Verified',
+    [`${DISTRIBUTOR_STATUS_COLLECTION}/${refId}/distributorId`]: cleanId,
+    [`${DISTRIBUTOR_STATUS_COLLECTION}/${refId}/distributorPassword`]: cleanPassword,
+    [`${DISTRIBUTOR_STATUS_COLLECTION}/${refId}/rejectionReason`]: null,
+    [`${DISTRIBUTOR_STATUS_COLLECTION}/${refId}/updatedAt`]: timestamp,
+    [`${DISTRIBUTORS_COLLECTION}/${refId}/referenceId`]: refId,
+    [`${DISTRIBUTORS_COLLECTION}/${refId}/distributorId`]: cleanId,
+    [`${DISTRIBUTORS_COLLECTION}/${refId}/distributorPassword`]: cleanPassword,
+    [`${DISTRIBUTORS_COLLECTION}/${refId}/password`]: cleanPassword,
+    [`${DISTRIBUTORS_COLLECTION}/${refId}/fullName`]: record.fullName,
+    [`${DISTRIBUTORS_COLLECTION}/${refId}/phone`]: record.phone,
+    [`${DISTRIBUTORS_COLLECTION}/${refId}/email`]: record.email,
+    [`${DISTRIBUTORS_COLLECTION}/${refId}/city`]: record.city,
+    [`${DISTRIBUTORS_COLLECTION}/${refId}/district`]: record.district,
+    [`${DISTRIBUTORS_COLLECTION}/${refId}/cityArea`]: record.cityArea,
+    [`${DISTRIBUTORS_COLLECTION}/${refId}/status`]: 'active',
+    [`${DISTRIBUTORS_COLLECTION}/${refId}/kycStatus`]: 'Verified',
+    [`${DISTRIBUTORS_COLLECTION}/${refId}/active`]: true,
+    [`${DISTRIBUTORS_COLLECTION}/${refId}/updatedAt`]: timestamp,
+  };
+
+  for (const slot of ['aadhaar', 'pan', 'voterId'] as KycDocSlot[]) {
+    if (record.documents[slot]) {
+      updates[`${DISTRIBUTOR_COLLECTION}/${refId}/kycReviews/${slot}`] = {
+        status: 'approved',
+        reason: '',
+        updatedAt: timestamp,
+      };
+      updates[`${DISTRIBUTOR_STATUS_COLLECTION}/${refId}/kycReviews/${slot}`] = {
+        status: 'approved',
+        reason: '',
+        updatedAt: timestamp,
+      };
+    }
+  }
+
+  try {
+    await rtdbUpdate(dbRef(rtdb), updates);
+  } catch (error) {
+    const { code, message } = formatFirebaseError(error);
+    console.error('RTDB verify & activate failed:', { code, message, refId, error });
+    throw new Error(code ? `[${code}] ${message}` : message);
+  }
+}
+
+export function subscribeToAppConfig(onChange: (config: AppUpdateConfig) => void): () => void {
+  return onValue(
+    dbRef(rtdb, APP_CONFIG_PATH),
+    (snapshot) => {
+      const val = snapshot.exists() ? ((snapshot.val() as Record<string, unknown>) ?? {}) : {};
+      const rawVersion = Number(val.latest_version_code);
+      onChange({
+        latestVersionCode: Number.isFinite(rawVersion) && rawVersion >= 0 ? Math.floor(rawVersion) : 1,
+        forceUpdate: Boolean(val.force_update),
+        updatedAt: parseTimestamp(val.updatedAt),
+      });
+    },
+    (error) => {
+      console.error('RTDB app_config listener failed:', error);
+    },
+  );
+}
+
+export async function updateAppConfig(config: {
+  latestVersionCode: number;
+  forceUpdate: boolean;
+}): Promise<void> {
+  const version = Math.max(1, Math.floor(config.latestVersionCode));
+  const updates: Record<string, unknown> = {
+    [`${APP_CONFIG_PATH}/latest_version_code`]: version,
+    [`${APP_CONFIG_PATH}/force_update`]: Boolean(config.forceUpdate),
+    [`${APP_CONFIG_PATH}/updatedAt`]: rtdbServerTimestamp(),
+  };
+
+  try {
+    await rtdbUpdate(dbRef(rtdb), updates);
+  } catch (error) {
+    const { code, message } = formatFirebaseError(error);
+    console.error('RTDB app_config update failed:', { code, message, error });
     throw new Error(code ? `[${code}] ${message}` : message);
   }
 }
@@ -730,7 +1211,6 @@ export async function submitAppRating(input: RatingSubmissionInput): Promise<voi
       createdAt: rtdbServerTimestamp(),
     });
 
-    // Recalculate aggregate rating cleanly from /ratings and sync /app_stats/rating
     const allRatingsSnap = await rtdbGet(dbRef(rtdb, RATINGS_COLLECTION));
     const computed = allRatingsSnap.exists()
       ? computeRatingsCollection(allRatingsSnap.val())

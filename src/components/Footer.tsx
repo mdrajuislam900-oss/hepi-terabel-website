@@ -4,9 +4,10 @@ import { APP_CONFIG } from '../config/appConfig';
 interface FooterProps {
   onDownloadClick: () => void;
   onPrivacyClick: () => void;
+  onAdminClick: () => void;
 }
 
-export function Footer({ onDownloadClick, onPrivacyClick }: FooterProps) {
+export function Footer({ onDownloadClick, onPrivacyClick, onAdminClick }: FooterProps) {
   return (
     <footer className="bg-[#111111] text-white border-t border-white/10">
       <div className="max-w-7xl mx-auto px-5 sm:px-8 py-14 sm:py-16">
@@ -101,8 +102,15 @@ export function Footer({ onDownloadClick, onPrivacyClick }: FooterProps) {
           </div>
         </div>
 
-        <div className="pt-8 text-xs text-neutral-400">
+        <div className="pt-8 flex flex-wrap items-center justify-between gap-3 text-xs text-neutral-400">
           <p>&copy; {new Date().getFullYear()} {APP_CONFIG.brandName}. All rights reserved.</p>
+          <button
+            type="button"
+            onClick={onAdminClick}
+            className="text-neutral-400 hover:text-[#FFD600] font-semibold transition-colors cursor-pointer"
+          >
+            Admin Panel
+          </button>
         </div>
       </div>
     </footer>

@@ -1,8 +1,9 @@
-import { Menu, X } from 'lucide-react';
+import { Menu, ShieldCheck, X } from 'lucide-react';
 import { useState } from 'react';
 
 interface HeaderProps {
   onDownloadClick: () => void;
+  onAdminClick: () => void;
 }
 
 const NAV_LINKS = [
@@ -12,7 +13,7 @@ const NAV_LINKS = [
   { label: 'Distributors', href: '#distributor' },
 ];
 
-export function Header({ onDownloadClick }: HeaderProps) {
+export function Header({ onDownloadClick, onAdminClick }: HeaderProps) {
   const [mobileOpen, setMobileOpen] = useState(false);
 
   return (
@@ -44,8 +45,16 @@ export function Header({ onDownloadClick }: HeaderProps) {
           ))}
         </nav>
 
-        {/* Zone 3: 1 Primary Action */}
-        <div className="hidden md:flex items-center shrink-0">
+        {/* Zone 3: Admin Login + Primary Action */}
+        <div className="hidden md:flex items-center gap-2.5 shrink-0">
+          <button
+            type="button"
+            onClick={onAdminClick}
+            className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-white hover:bg-[#F7F7F4] border border-[#111111]/20 hover:border-[#111111] text-[#111111] font-semibold text-sm transition-all duration-150 whitespace-nowrap shrink-0 cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-[#111111]"
+          >
+            <ShieldCheck className="w-4 h-4 shrink-0" />
+            Admin Login
+          </button>
           <button
             type="button"
             onClick={onDownloadClick}
@@ -80,7 +89,18 @@ export function Header({ onDownloadClick }: HeaderProps) {
               {link.label}
             </a>
           ))}
-          <div className="pt-3">
+          <div className="pt-3 space-y-2.5">
+            <button
+              type="button"
+              onClick={() => {
+                setMobileOpen(false);
+                onAdminClick();
+              }}
+              className="w-full py-3 px-5 rounded-xl bg-white border border-[#111111]/20 hover:bg-[#F7F7F4] text-[#111111] font-bold text-sm inline-flex items-center justify-center gap-2 transition-colors cursor-pointer"
+            >
+              <ShieldCheck className="w-4 h-4 shrink-0" />
+              Admin Login
+            </button>
             <button
               type="button"
               onClick={() => {
