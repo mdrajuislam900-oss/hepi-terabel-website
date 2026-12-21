@@ -9,18 +9,22 @@ import {
   Copy,
   Download,
   Eye,
+  EyeOff,
   FileImage,
   KeyRound,
   Loader2,
   LogOut,
   Mail,
   MapPin,
+  Pencil,
   Percent,
   Phone,
+  RefreshCw,
   Search,
   Settings,
   ShieldCheck,
   Star,
+  UserPlus,
   Users,
   Wallet,
   X,
@@ -48,6 +52,7 @@ import {
   verifyAndActivateDistributor,
 } from '../lib/firebase';
 import { CaptainsTab } from './admin/CaptainsTab';
+import { DistributorCredentialsModal } from './admin/DistributorCredentialsModal';
 import { FaresTab } from './admin/FaresTab';
 import { RatingsModerationTab } from './admin/RatingsModerationTab';
 import { RidesTab } from './admin/RidesTab';
@@ -207,6 +212,13 @@ export function AdminPanel({ liveStats, onExit }: AdminPanelProps) {
     src: string;
   } | null>(null);
   const [previewZoom, setPreviewZoom] = useState(1);
+
+  // Add / Edit Distributor Credentials modal & password visibility
+  const [credModal, setCredModal] = useState<
+    { mode: 'create' } | { mode: 'edit'; record: AdminDistributorRecord } | null
+  >(null);
+  const [revealedPasswords, setRevealedPasswords] = useState<Record<string, boolean>>({});
+  const [revealedInlineInputs, setRevealedInlineInputs] = useState<Record<string, boolean>>({});
 
   // App config controls (/app_config)
   const [appConfig, setAppConfig] = useState<AppUpdateConfig>({
@@ -707,8 +719,8 @@ export function AdminPanel({ liveStats, onExit }: AdminPanelProps) {
         {/* Tab 1: Applications & Base64 KYC Viewer */}
         {activeTab === 'applications' && (
           <div className="space-y-5">
-            {/* Filters + Search */}
-            <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+            {/* Filters + Search + Add Distributor */}
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
               <div className="flex flex-wrap items-center gap-2">
                 {(
                   [
@@ -733,15 +745,25 @@ export function AdminPanel({ liveStats, onExit }: AdminPanelProps) {
                 ))}
               </div>
 
-              <div className="relative w-full md:w-80">
-                <Search className="w-4 h-4 text-neutral-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
-                <input
-                  type="text"
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Search name, phone, ref ID, district..."
-                  className="w-full pl-10 pr-4 py-2.5 rounded-xl bg-white border border-[#E5E5DF] text-xs font-medium text-[#111111] placeholder:text-neutral-400 focus:outline-none focus:ring-2 focus:ring-[#111111]"
-                />
+              <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
+                <div className="relative w-full sm:w-64 lg:w-72">
+                  <Search className="w-4 h-4 text-neutral-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    placeholder="Search name, phone, ref ID, district..."
+                    className="w-full pl-10 pr-4 py-2.5 rounded-xl bg-white border border-[#E5E5DF] text-xs font-medium text-[#111111] placeholder:text-neutral-400 focus:outline-none focus:ring-2 focus:ring-[#111111]"
+                  />
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setCredModal({ mode: 'create' })}
+                  className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-[#111111] hover:bg-neutral-800 text-[#FFD600] text-xs font-extrabold whitespace-nowrap shrink-0 transition-colors cursor-pointer"
+                >
+                  <UserPlus className="w-4 h-4" />
+                  Add / Create Distributor
+                </button>
               </div>
             </div>
 
@@ -896,6 +918,89 @@ export function AdminPanel({ liveStats, onExit }: AdminPanelProps) {
                         <div className="rounded-xl bg-[#F7F7F4] px-4 py-3 text-xs text-neutral-700 leading-relaxed">
                           <strong className="font-bold text-[#111111]">Experience:</strong>{' '}
                           {record.businessExperience}
+                        </div>
+                      )}
+
+                      {/* Saved Distributor Login Credentials Strip */}
+                      {(record.distributorId || record.distributorPassword) && (
+                        <div className="rounded-2xl bg-[#111111] text-white border border-[#FFD600]/60 p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 flex-1">
+                            <div className="rounded-xl bg-white/10 px-3.5 py-2.5 flex items-center justify-between gap-2">
+                              <div className="min-w-0">
+                                <p className="text-[10px] font-bold uppercase tracking-wide text-[#FFD600]">
+                                  Distributor ID
+                                </p>
+                                <p className="font-display text-sm font-extrabold tabular-nums truncate">
+                                  {record.distributorId || '—'}
+                                </p>
+                              </div>
+                              {record.distributorId && (
+                                <CopyButton
+                                  id={`${record.referenceId}_distid`}
+                                  label="Distributor ID"
+                                  value={record.distributorId}
+                                  copiedKey={copiedKey}
+                                  onCopied={handleCopied}
+                                />
+                              )}
+                            </div>
+
+                            <div className="rounded-xl bg-white/10 px-3.5 py-2.5 flex items-center justify-between gap-2">
+                              <div className="min-w-0">
+                                <p className="text-[10px] font-bold uppercase tracking-wide text-[#FFD600]">
+                                  Password
+                                </p>
+                                <p className="font-display text-sm font-extrabold tabular-nums truncate">
+                                  {record.distributorPassword
+                                    ? revealedPasswords[record.referenceId]
+                                      ? record.distributorPassword
+                                      : '••••••••'
+                                    : '—'}
+                                </p>
+                              </div>
+                              {record.distributorPassword && (
+                                <div className="flex items-center gap-1.5 shrink-0">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setRevealedPasswords((prev) => ({
+                                        ...prev,
+                                        [record.referenceId]: !prev[record.referenceId],
+                                      }))
+                                    }
+                                    aria-label={
+                                      revealedPasswords[record.referenceId]
+                                        ? 'Hide password'
+                                        : 'Show password'
+                                    }
+                                    className="p-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white cursor-pointer"
+                                  >
+                                    {revealedPasswords[record.referenceId] ? (
+                                      <EyeOff className="w-3.5 h-3.5" />
+                                    ) : (
+                                      <Eye className="w-3.5 h-3.5" />
+                                    )}
+                                  </button>
+                                  <CopyButton
+                                    id={`${record.referenceId}_distpw`}
+                                    label="Password"
+                                    value={record.distributorPassword}
+                                    copiedKey={copiedKey}
+                                    onCopied={handleCopied}
+                                  />
+                                </div>
+                              )}
+                            </div>
+                          </div>
+
+                          <button
+                            type="button"
+                            onClick={() => setCredModal({ mode: 'edit', record })}
+                            className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-[#FFD600] hover:bg-[#F2C900] text-[#111111] text-xs font-extrabold whitespace-nowrap shrink-0 cursor-pointer"
+                          >
+                            <Pencil className="w-3.5 h-3.5" />
+                            Edit / Reset ID &amp; Password
+                          </button>
                         </div>
                       )}
 
@@ -1068,9 +1173,20 @@ export function AdminPanel({ liveStats, onExit }: AdminPanelProps) {
 
                         <div className="lg:col-span-8 grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end">
                           <div className="sm:col-span-4">
-                            <label className="block text-[11px] font-bold text-neutral-600 mb-1">
-                              Distributor ID
-                            </label>
+                            <div className="flex items-center justify-between mb-1">
+                              <label className="text-[11px] font-bold text-neutral-600">
+                                Distributor ID
+                              </label>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setCredField(record, 'id', generateRandomId(record.referenceId))
+                                }
+                                className="inline-flex items-center gap-0.5 text-[10px] font-extrabold text-[#111111] hover:underline cursor-pointer"
+                              >
+                                <RefreshCw className="w-2.5 h-2.5" /> Gen ID
+                              </button>
+                            </div>
                             <input
                               type="text"
                               value={cred.id}
@@ -1080,33 +1196,64 @@ export function AdminPanel({ liveStats, onExit }: AdminPanelProps) {
                             />
                           </div>
                           <div className="sm:col-span-4">
-                            <label className="block text-[11px] font-bold text-neutral-600 mb-1">
-                              Password
-                            </label>
-                            <input
-                              type="text"
-                              value={cred.password}
-                              onChange={(e) => setCredField(record, 'password', e.target.value)}
-                              placeholder="Set password"
-                              className="w-full px-3 py-2.5 rounded-xl bg-[#F7F7F4] border border-[#D9D9D2] text-xs font-bold text-[#111111] focus:outline-none focus:ring-2 focus:ring-[#111111]"
-                            />
+                            <div className="flex items-center justify-between mb-1">
+                              <label className="text-[11px] font-bold text-neutral-600">
+                                Password
+                              </label>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setCredField(record, 'password', generateRandomPassword());
+                                  setRevealedInlineInputs((prev) => ({
+                                    ...prev,
+                                    [record.referenceId]: true,
+                                  }));
+                                }}
+                                className="inline-flex items-center gap-0.5 text-[10px] font-extrabold text-[#111111] hover:underline cursor-pointer"
+                              >
+                                <RefreshCw className="w-2.5 h-2.5" /> Gen PW
+                              </button>
+                            </div>
+                            <div className="relative">
+                              <input
+                                type={revealedInlineInputs[record.referenceId] ? 'text' : 'password'}
+                                value={cred.password}
+                                onChange={(e) => setCredField(record, 'password', e.target.value)}
+                                placeholder="Set password"
+                                className="w-full pl-3 pr-9 py-2.5 rounded-xl bg-[#F7F7F4] border border-[#D9D9D2] text-xs font-bold text-[#111111] focus:outline-none focus:ring-2 focus:ring-[#111111]"
+                              />
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setRevealedInlineInputs((prev) => ({
+                                    ...prev,
+                                    [record.referenceId]: !prev[record.referenceId],
+                                  }))
+                                }
+                                aria-label={
+                                  revealedInlineInputs[record.referenceId]
+                                    ? 'Hide password'
+                                    : 'Show password'
+                                }
+                                className="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-neutral-500 hover:text-[#111111] cursor-pointer"
+                              >
+                                {revealedInlineInputs[record.referenceId] ? (
+                                  <EyeOff className="w-3.5 h-3.5" />
+                                ) : (
+                                  <Eye className="w-3.5 h-3.5" />
+                                )}
+                              </button>
+                            </div>
                           </div>
                           <div className="sm:col-span-4 flex items-center gap-2">
                             <button
                               type="button"
-                              onClick={() => {
-                                setCredDrafts((prev) => ({
-                                  ...prev,
-                                  [record.referenceId]: {
-                                    id: cred.id || generateRandomId(record.referenceId),
-                                    password: cred.password || generateRandomPassword(),
-                                  },
-                                }));
-                              }}
-                              title="Auto-generate ID and password"
-                              className="px-3 py-2.5 rounded-xl bg-neutral-100 hover:bg-neutral-200 text-[#111111] text-[11px] font-bold whitespace-nowrap cursor-pointer"
+                              onClick={() => setCredModal({ mode: 'edit', record })}
+                              title="Open Edit / Reset Credentials modal"
+                              className="px-3 py-2.5 rounded-xl bg-neutral-100 hover:bg-neutral-200 text-[#111111] text-[11px] font-bold whitespace-nowrap cursor-pointer inline-flex items-center gap-1"
                             >
-                              Auto
+                              <Pencil className="w-3 h-3" />
+                              Edit
                             </button>
                             <button
                               type="button"
@@ -1281,6 +1428,16 @@ export function AdminPanel({ liveStats, onExit }: AdminPanelProps) {
           <RatingsModerationTab liveStats={liveStats} showToast={showToast} />
         )}
       </main>
+
+      {/* Add / Create & Edit / Reset Distributor Credentials Modal */}
+      {credModal && (
+        <DistributorCredentialsModal
+          mode={credModal.mode}
+          record={credModal.mode === 'edit' ? credModal.record : null}
+          onClose={() => setCredModal(null)}
+          onSuccess={(message) => showToast('ok', message)}
+        />
+      )}
 
       {/* Full-Screen KYC Lightbox Preview Modal */}
       {previewDoc && (

@@ -951,6 +951,179 @@ export async function verifyAndActivateDistributor(
   }
 }
 
+export interface AdminCreateDistributorInput {
+  fullName: string;
+  phone: string;
+  email: string;
+  city: string;
+  district: string;
+  distributorId: string;
+  distributorPassword: string;
+}
+
+export async function createDistributorByAdmin(
+  input: AdminCreateDistributorInput,
+): Promise<{ referenceId: string }> {
+  const fullName = input.fullName.trim().slice(0, APPLICATION_LIMITS.fullNameMax);
+  const phone = input.phone.replace(/\D/g, '').slice(0, APPLICATION_LIMITS.mobileLength);
+  const email = input.email.trim().toLowerCase().slice(0, APPLICATION_LIMITS.emailMax);
+  const city = input.city.trim().slice(0, APPLICATION_LIMITS.cityMax);
+  const district = input.district.trim().slice(0, APPLICATION_LIMITS.districtMax);
+  const distributorId = input.distributorId.trim();
+  const distributorPassword = input.distributorPassword.trim();
+
+  if (fullName.length < 2) {
+    throw new Error('Enter the distributor full name (at least 2 characters).');
+  }
+  if (!APPLICATION_LIMITS.mobilePattern.test(phone)) {
+    throw new Error('Enter a valid 10-digit mobile number.');
+  }
+  if (email && !APPLICATION_LIMITS.emailPattern.test(email)) {
+    throw new Error('Enter a valid email address or leave email blank.');
+  }
+  if (city.length < 2 || district.length < 2) {
+    throw new Error('Enter both city/town and district.');
+  }
+  if (distributorId.length < 3) {
+    throw new Error('Distributor ID is required (at least 3 characters).');
+  }
+  if (distributorPassword.length < 4) {
+    throw new Error('Password is required (at least 4 characters).');
+  }
+
+  const referenceId = await generateUniqueReferenceNumber();
+  const cityArea = formatLocationDisplay(city, district, '');
+  const timestamp = rtdbServerTimestamp();
+
+  const updates: Record<string, unknown> = {
+    [`${DISTRIBUTOR_COLLECTION}/${referenceId}`]: {
+      referenceId,
+      referenceNumber: referenceId,
+      fullName,
+      phone,
+      mobileNumber: phone,
+      email,
+      city,
+      district,
+      cityArea,
+      businessExperience: 'Created directly by Admin',
+      status: 'approved',
+      kycStatus: 'Verified',
+      distributorId,
+      distributorPassword,
+      source: 'admin_panel',
+      createdAt: timestamp,
+      updatedAt: timestamp,
+    },
+    [`${DISTRIBUTOR_STATUS_COLLECTION}/${referenceId}`]: {
+      referenceId,
+      referenceNumber: referenceId,
+      fullName,
+      city,
+      district,
+      cityArea,
+      status: 'approved',
+      kycStatus: 'Verified',
+      distributorId,
+      distributorPassword,
+      createdAt: timestamp,
+      updatedAt: timestamp,
+    },
+    [`${DISTRIBUTORS_COLLECTION}/${referenceId}`]: {
+      referenceId,
+      distributorId,
+      distributorPassword,
+      password: distributorPassword,
+      fullName,
+      phone,
+      email,
+      city,
+      district,
+      cityArea,
+      status: 'active',
+      kycStatus: 'Verified',
+      active: true,
+      createdAt: timestamp,
+      updatedAt: timestamp,
+    },
+    [`${DISTRIBUTOR_PHONES_COLLECTION}/${phone}`]: {
+      referenceId,
+      referenceNumber: referenceId,
+      createdAt: timestamp,
+    },
+  };
+
+  if (email) {
+    const safeEmailKey = toSafeEmailKey(email);
+    if (safeEmailKey) {
+      updates[`${DISTRIBUTOR_EMAILS_COLLECTION}/${safeEmailKey}`] = {
+        referenceId,
+        referenceNumber: referenceId,
+        createdAt: timestamp,
+      };
+    }
+  }
+
+  try {
+    await rtdbUpdate(dbRef(rtdb), updates);
+    return { referenceId };
+  } catch (error) {
+    const { code, message } = formatFirebaseError(error);
+    console.error('RTDB create distributor failed:', { code, message, referenceId, error });
+    throw new Error(code ? `[${code}] ${message}` : message);
+  }
+}
+
+export async function updateDistributorCredentials(
+  record: AdminDistributorRecord,
+  distributorId: string,
+  distributorPassword: string,
+): Promise<void> {
+  const refId = record.referenceId;
+  const cleanId = distributorId.trim();
+  const cleanPassword = distributorPassword.trim();
+  if (cleanId.length < 3) {
+    throw new Error('Distributor ID is required (at least 3 characters).');
+  }
+  if (cleanPassword.length < 4) {
+    throw new Error('Password is required (at least 4 characters).');
+  }
+
+  const timestamp = rtdbServerTimestamp();
+  const updates: Record<string, unknown> = {
+    [`${DISTRIBUTOR_COLLECTION}/${refId}/distributorId`]: cleanId,
+    [`${DISTRIBUTOR_COLLECTION}/${refId}/distributorPassword`]: cleanPassword,
+    [`${DISTRIBUTOR_COLLECTION}/${refId}/updatedAt`]: timestamp,
+    [`${DISTRIBUTOR_STATUS_COLLECTION}/${refId}/referenceId`]: refId,
+    [`${DISTRIBUTOR_STATUS_COLLECTION}/${refId}/fullName`]: record.fullName,
+    [`${DISTRIBUTOR_STATUS_COLLECTION}/${refId}/city`]: record.city,
+    [`${DISTRIBUTOR_STATUS_COLLECTION}/${refId}/district`]: record.district,
+    [`${DISTRIBUTOR_STATUS_COLLECTION}/${refId}/cityArea`]: record.cityArea,
+    [`${DISTRIBUTOR_STATUS_COLLECTION}/${refId}/distributorId`]: cleanId,
+    [`${DISTRIBUTOR_STATUS_COLLECTION}/${refId}/distributorPassword`]: cleanPassword,
+    [`${DISTRIBUTOR_STATUS_COLLECTION}/${refId}/updatedAt`]: timestamp,
+    [`${DISTRIBUTORS_COLLECTION}/${refId}/referenceId`]: refId,
+    [`${DISTRIBUTORS_COLLECTION}/${refId}/distributorId`]: cleanId,
+    [`${DISTRIBUTORS_COLLECTION}/${refId}/distributorPassword`]: cleanPassword,
+    [`${DISTRIBUTORS_COLLECTION}/${refId}/password`]: cleanPassword,
+    [`${DISTRIBUTORS_COLLECTION}/${refId}/fullName`]: record.fullName,
+    [`${DISTRIBUTORS_COLLECTION}/${refId}/phone`]: record.phone,
+    [`${DISTRIBUTORS_COLLECTION}/${refId}/email`]: record.email,
+    [`${DISTRIBUTORS_COLLECTION}/${refId}/city`]: record.city,
+    [`${DISTRIBUTORS_COLLECTION}/${refId}/district`]: record.district,
+    [`${DISTRIBUTORS_COLLECTION}/${refId}/cityArea`]: record.cityArea,
+    [`${DISTRIBUTORS_COLLECTION}/${refId}/updatedAt`]: timestamp,
+  };
+
+  try {
+    await rtdbUpdate(dbRef(rtdb), updates);
+  } catch (error) {
+    const { code, message } = formatFirebaseError(error);
+    console.error('RTDB update distributor credentials failed:', { code, message, refId, error });
+    throw new Error(code ? `[${code}] ${message}` : message);
+  }
+}
+
 export function subscribeToAppConfig(onChange: (config: AppUpdateConfig) => void): () => void {
   return onValue(
     dbRef(rtdb, APP_CONFIG_PATH),
