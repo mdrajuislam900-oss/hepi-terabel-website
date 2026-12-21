@@ -745,7 +745,9 @@ export function subscribeToAllDistributorApplications(
         const hasAnyDoc = Boolean(aadhaar || pan || voterId);
 
         const rawDistId = String(obj.distributorId ?? '').trim();
-        const rawDistPass = String(obj.distributorPassword ?? '').trim();
+        const rawDistPass = String(
+          obj.distributorPassword ?? obj.password ?? obj.loginPassword ?? '',
+        ).trim();
         const rawRejection = String(obj.rejectionReason ?? '').trim();
 
         list.push({
@@ -794,6 +796,10 @@ export async function updateDistributorApplicationStatus(
   const timestamp = rtdbServerTimestamp();
   const cleanReason = nextStatus === 'rejected' ? rejectionReason.trim().slice(0, 300) : '';
 
+  const hasCredentials = Boolean(
+    record.distributorId?.trim() && record.distributorPassword?.trim(),
+  );
+
   const updates: Record<string, unknown> = {
     [`${DISTRIBUTOR_COLLECTION}/${refId}/status`]: nextStatus,
     [`${DISTRIBUTOR_COLLECTION}/${refId}/rejectionReason`]: cleanReason || null,
@@ -806,16 +812,45 @@ export async function updateDistributorApplicationStatus(
     [`${DISTRIBUTOR_STATUS_COLLECTION}/${refId}/status`]: nextStatus,
     [`${DISTRIBUTOR_STATUS_COLLECTION}/${refId}/rejectionReason`]: cleanReason || null,
     [`${DISTRIBUTOR_STATUS_COLLECTION}/${refId}/updatedAt`]: timestamp,
-    [`${DISTRIBUTORS_COLLECTION}/${refId}/referenceId`]: refId,
-    [`${DISTRIBUTORS_COLLECTION}/${refId}/fullName`]: record.fullName,
-    [`${DISTRIBUTORS_COLLECTION}/${refId}/phone`]: record.phone,
-    [`${DISTRIBUTORS_COLLECTION}/${refId}/email`]: record.email,
-    [`${DISTRIBUTORS_COLLECTION}/${refId}/city`]: record.city,
-    [`${DISTRIBUTORS_COLLECTION}/${refId}/district`]: record.district,
-    [`${DISTRIBUTORS_COLLECTION}/${refId}/cityArea`]: record.cityArea,
-    [`${DISTRIBUTORS_COLLECTION}/${refId}/status`]: nextStatus,
-    [`${DISTRIBUTORS_COLLECTION}/${refId}/updatedAt`]: timestamp,
   };
+
+  if (nextStatus === 'rejected') {
+    // Clean up rejected applications from active/approved Distributors list and clear credentials
+    updates[`${DISTRIBUTOR_COLLECTION}/${refId}/distributorId`] = null;
+    updates[`${DISTRIBUTOR_COLLECTION}/${refId}/distributorPassword`] = null;
+    updates[`${DISTRIBUTOR_STATUS_COLLECTION}/${refId}/active`] = false;
+    updates[`${DISTRIBUTOR_STATUS_COLLECTION}/${refId}/isActive`] = false;
+    updates[`${DISTRIBUTOR_STATUS_COLLECTION}/${refId}/distributorId`] = null;
+    updates[`${DISTRIBUTOR_STATUS_COLLECTION}/${refId}/distributorPassword`] = null;
+    updates[`${DISTRIBUTORS_COLLECTION}/${refId}`] = null;
+  } else if (nextStatus === 'approved' && hasCredentials) {
+    // Keep approved + provisioned distributor active/visible in /distributors
+    const distId = record.distributorId!.trim();
+    const distPw = record.distributorPassword!.trim();
+    updates[`${DISTRIBUTOR_STATUS_COLLECTION}/${refId}/active`] = true;
+    updates[`${DISTRIBUTOR_STATUS_COLLECTION}/${refId}/isActive`] = true;
+    updates[`${DISTRIBUTOR_STATUS_COLLECTION}/${refId}/distributorId`] = distId;
+    updates[`${DISTRIBUTOR_STATUS_COLLECTION}/${refId}/distributorPassword`] = distPw;
+    updates[`${DISTRIBUTORS_COLLECTION}/${refId}/referenceId`] = refId;
+    updates[`${DISTRIBUTORS_COLLECTION}/${refId}/distributorId`] = distId;
+    updates[`${DISTRIBUTORS_COLLECTION}/${refId}/distributorPassword`] = distPw;
+    updates[`${DISTRIBUTORS_COLLECTION}/${refId}/password`] = distPw;
+    updates[`${DISTRIBUTORS_COLLECTION}/${refId}/fullName`] = record.fullName;
+    updates[`${DISTRIBUTORS_COLLECTION}/${refId}/phone`] = record.phone;
+    updates[`${DISTRIBUTORS_COLLECTION}/${refId}/email`] = record.email;
+    updates[`${DISTRIBUTORS_COLLECTION}/${refId}/city`] = record.city;
+    updates[`${DISTRIBUTORS_COLLECTION}/${refId}/district`] = record.district;
+    updates[`${DISTRIBUTORS_COLLECTION}/${refId}/cityArea`] = record.cityArea;
+    updates[`${DISTRIBUTORS_COLLECTION}/${refId}/status`] = 'active';
+    updates[`${DISTRIBUTORS_COLLECTION}/${refId}/active`] = true;
+    updates[`${DISTRIBUTORS_COLLECTION}/${refId}/isActive`] = true;
+    updates[`${DISTRIBUTORS_COLLECTION}/${refId}/updatedAt`] = timestamp;
+  } else {
+    // Approved without ID/password yet OR reverted to pending: do not show incomplete entry in /distributors
+    updates[`${DISTRIBUTOR_STATUS_COLLECTION}/${refId}/active`] = false;
+    updates[`${DISTRIBUTOR_STATUS_COLLECTION}/${refId}/isActive`] = false;
+    updates[`${DISTRIBUTORS_COLLECTION}/${refId}`] = null;
+  }
 
   try {
     await rtdbUpdate(dbRef(rtdb), updates);
@@ -864,9 +899,13 @@ export async function reviewSingleKycDocument(
     },
     [`${DISTRIBUTOR_STATUS_COLLECTION}/${refId}/kycStatus`]: nextKycStatus,
     [`${DISTRIBUTOR_STATUS_COLLECTION}/${refId}/updatedAt`]: timestamp,
-    [`${DISTRIBUTORS_COLLECTION}/${refId}/kycStatus`]: nextKycStatus,
-    [`${DISTRIBUTORS_COLLECTION}/${refId}/updatedAt`]: timestamp,
   };
+
+  // Only update /distributors if already provisioned with credentials
+  if (record.distributorId?.trim() && record.distributorPassword?.trim()) {
+    updates[`${DISTRIBUTORS_COLLECTION}/${refId}/kycStatus`] = nextKycStatus;
+    updates[`${DISTRIBUTORS_COLLECTION}/${refId}/updatedAt`] = timestamp;
+  }
 
   try {
     await rtdbUpdate(dbRef(rtdb), updates);
@@ -1089,7 +1128,12 @@ export async function updateDistributorCredentials(
     throw new Error('Password is required (at least 4 characters).');
   }
 
+  if (record.status === 'Rejected') {
+    throw new Error('Cannot issue credentials for a rejected application. Approve it first.');
+  }
+
   const timestamp = rtdbServerTimestamp();
+  const isApproved = record.status === 'Approved';
   const updates: Record<string, unknown> = {
     [`${DISTRIBUTOR_COLLECTION}/${refId}/distributorId`]: cleanId,
     [`${DISTRIBUTOR_COLLECTION}/${refId}/distributorPassword`]: cleanPassword,
@@ -1102,18 +1146,26 @@ export async function updateDistributorCredentials(
     [`${DISTRIBUTOR_STATUS_COLLECTION}/${refId}/distributorId`]: cleanId,
     [`${DISTRIBUTOR_STATUS_COLLECTION}/${refId}/distributorPassword`]: cleanPassword,
     [`${DISTRIBUTOR_STATUS_COLLECTION}/${refId}/updatedAt`]: timestamp,
-    [`${DISTRIBUTORS_COLLECTION}/${refId}/referenceId`]: refId,
-    [`${DISTRIBUTORS_COLLECTION}/${refId}/distributorId`]: cleanId,
-    [`${DISTRIBUTORS_COLLECTION}/${refId}/distributorPassword`]: cleanPassword,
-    [`${DISTRIBUTORS_COLLECTION}/${refId}/password`]: cleanPassword,
-    [`${DISTRIBUTORS_COLLECTION}/${refId}/fullName`]: record.fullName,
-    [`${DISTRIBUTORS_COLLECTION}/${refId}/phone`]: record.phone,
-    [`${DISTRIBUTORS_COLLECTION}/${refId}/email`]: record.email,
-    [`${DISTRIBUTORS_COLLECTION}/${refId}/city`]: record.city,
-    [`${DISTRIBUTORS_COLLECTION}/${refId}/district`]: record.district,
-    [`${DISTRIBUTORS_COLLECTION}/${refId}/cityArea`]: record.cityArea,
-    [`${DISTRIBUTORS_COLLECTION}/${refId}/updatedAt`]: timestamp,
   };
+
+  if (isApproved) {
+    updates[`${DISTRIBUTOR_STATUS_COLLECTION}/${refId}/active`] = true;
+    updates[`${DISTRIBUTOR_STATUS_COLLECTION}/${refId}/isActive`] = true;
+    updates[`${DISTRIBUTORS_COLLECTION}/${refId}/referenceId`] = refId;
+    updates[`${DISTRIBUTORS_COLLECTION}/${refId}/distributorId`] = cleanId;
+    updates[`${DISTRIBUTORS_COLLECTION}/${refId}/distributorPassword`] = cleanPassword;
+    updates[`${DISTRIBUTORS_COLLECTION}/${refId}/password`] = cleanPassword;
+    updates[`${DISTRIBUTORS_COLLECTION}/${refId}/fullName`] = record.fullName;
+    updates[`${DISTRIBUTORS_COLLECTION}/${refId}/phone`] = record.phone;
+    updates[`${DISTRIBUTORS_COLLECTION}/${refId}/email`] = record.email;
+    updates[`${DISTRIBUTORS_COLLECTION}/${refId}/city`] = record.city;
+    updates[`${DISTRIBUTORS_COLLECTION}/${refId}/district`] = record.district;
+    updates[`${DISTRIBUTORS_COLLECTION}/${refId}/cityArea`] = record.cityArea;
+    updates[`${DISTRIBUTORS_COLLECTION}/${refId}/status`] = 'active';
+    updates[`${DISTRIBUTORS_COLLECTION}/${refId}/active`] = true;
+    updates[`${DISTRIBUTORS_COLLECTION}/${refId}/isActive`] = true;
+    updates[`${DISTRIBUTORS_COLLECTION}/${refId}/updatedAt`] = timestamp;
+  }
 
   try {
     await rtdbUpdate(dbRef(rtdb), updates);

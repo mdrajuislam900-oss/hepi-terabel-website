@@ -390,7 +390,17 @@ export function AdminPanel({ liveStats, onExit }: AdminPanelProps) {
     setBusyRef(record.referenceId);
     try {
       await updateDistributorApplicationStatus(record, nextStatus);
-      showToast('ok', `${record.referenceId} marked as ${nextStatus.toUpperCase()}.`);
+      const hasCreds = Boolean(record.distributorId?.trim() && record.distributorPassword?.trim());
+      if (nextStatus === 'rejected') {
+        showToast('ok', `${record.referenceId} rejected and removed from active Distributors.`);
+      } else if (!hasCreds) {
+        showToast(
+          'ok',
+          `${record.referenceId} approved. Issue Distributor ID & Password via Verify & Activate to show it in Distributors.`,
+        );
+      } else {
+        showToast('ok', `${record.referenceId} approved and synced to active Distributors.`);
+      }
     } catch (err) {
       showToast('err', err instanceof Error ? err.message : 'Status update failed.');
     } finally {

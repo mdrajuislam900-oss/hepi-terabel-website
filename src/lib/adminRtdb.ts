@@ -362,7 +362,7 @@ export const DEFAULT_FARE_SETTINGS: FareSettings = {
   auto: { baseFare: 30, perKm: 11, perMin: 1.5, minFare: 30 },
   cab: { baseFare: 50, perKm: 16, perMin: 2, minFare: 60 },
   captainCommissionPercent: 15,
-  distributorCommissionPercent: 5,
+  distributorCommissionPercent: 2,
   updatedAt: null,
 };
 
@@ -402,7 +402,9 @@ export function subscribeToFareSettings(
           DEFAULT_FARE_SETTINGS.captainCommissionPercent,
         ),
         distributorCommissionPercent: toNum(
-          commObj.distributorPercent ?? val.distributorCommissionPercent,
+          val.distributorCommissionPercent ??
+            commObj.distributorPercent ??
+            val.defaultDistributorCommission,
           DEFAULT_FARE_SETTINGS.distributorCommissionPercent,
         ),
         updatedAt: parseTs(val.updatedAt),
@@ -414,6 +416,26 @@ export function subscribeToFareSettings(
       onError?.(msg);
     },
   );
+}
+
+export async function saveDefaultDistributorCommissionPercent(percent: number): Promise<void> {
+  if (!Number.isFinite(percent) || percent < 0 || percent > 100) {
+    throw new Error('Default distributor commission must be between 0% and 100%.');
+  }
+  const clean = Number(percent.toFixed(2));
+  const timestamp = rtdbServerTimestamp();
+  const updates: Record<string, unknown> = {
+    [`${FARES_PATH}/distributorCommissionPercent`]: clean,
+    [`${FARES_PATH}/commission/distributorPercent`]: clean,
+    [`${FARES_PATH}/updatedAt`]: timestamp,
+  };
+  try {
+    await rtdbUpdate(dbRef(rtdb), updates);
+  } catch (error) {
+    const msg = formatErr(error);
+    console.error('RTDB default distributor commission save failed:', msg);
+    throw new Error(msg);
+  }
 }
 
 export async function saveFareSettings(settings: Omit<FareSettings, 'updatedAt'>): Promise<void> {
@@ -672,6 +694,15 @@ export function subscribeToManagedDistributors(
 
       const combinedStatus = String(distObj.status ?? statusObj.status ?? '').trim().toLowerCase();
 
+      // Exclude rejected or pending records from the active/approved Distributors directory
+      if (
+        combinedStatus === 'rejected' ||
+        combinedStatus === 'declined' ||
+        combinedStatus === 'pending'
+      ) {
+        continue;
+      }
+
       // If entry exists only in /distributor_status, only include approved/active/inactive/verified records
       if (!hasInDistributors) {
         const isAllowedStatus =
@@ -702,8 +733,7 @@ export function subscribeToManagedDistributors(
         combinedStatus === 'inactive' ||
         combinedStatus === 'disabled' ||
         combinedStatus === 'blocked' ||
-        combinedStatus === 'suspended' ||
-        combinedStatus === 'rejected'
+        combinedStatus === 'suspended'
       ) {
         isActive = false;
       } else if (combinedStatus === 'active' || combinedStatus === 'approved' || combinedStatus === 'verified') {
@@ -717,10 +747,17 @@ export function subscribeToManagedDistributors(
       const distributorPassword = String(
         distObj.distributorPassword ??
           distObj.password ??
+          distObj.loginPassword ??
           statusObj.distributorPassword ??
           statusObj.password ??
+          statusObj.loginPassword ??
           '',
       ).trim();
+
+      // Only show provisioned distributors once BOTH Distributor ID and Password are created
+      if (!distributorId || !distributorPassword) {
+        continue;
+      }
 
       const fullName =
         String(
@@ -887,7 +924,9 @@ export function subscribeToManagedDistributors(
             ? (val.commission as Record<string, unknown>)
             : {};
         defaultCommissionRate = toNum(
-          commObj.distributorPercent ?? val.distributorCommissionPercent,
+          val.distributorCommissionPercent ??
+            commObj.distributorPercent ??
+            val.defaultDistributorCommission,
           DEFAULT_FARE_SETTINGS.distributorCommissionPercent,
         );
       } else {
@@ -976,11 +1015,11 @@ export async function updateManagedDistributor(
   if (phone && !/^[0-9]{10}$/.test(phone)) {
     throw new Error('Mobile number must be 10 digits.');
   }
-  if (distributorId && distributorId.length < 3) {
-    throw new Error('Distributor ID must be at least 3 characters.');
+  if (!distributorId || distributorId.length < 3) {
+    throw new Error('Distributor ID is required (at least 3 characters).');
   }
-  if (distributorPassword && distributorPassword.length < 4) {
-    throw new Error('Password must be at least 4 characters.');
+  if (!distributorPassword || distributorPassword.length < 4) {
+    throw new Error('Password is required (at least 4 characters).');
   }
   if (
     payload.commissionRate !== null &&

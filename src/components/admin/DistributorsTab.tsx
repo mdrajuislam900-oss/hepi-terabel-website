@@ -21,6 +21,7 @@ import {
   DEFAULT_FARE_SETTINGS,
   deleteManagedDistributor,
   type ManagedDistributorRecord,
+  saveDefaultDistributorCommissionPercent,
   subscribeToManagedDistributors,
   toggleManagedDistributorActive,
   updateManagedDistributor,
@@ -110,6 +111,17 @@ function EditDistributorModal({
     e.preventDefault();
     setErrorMsg(null);
 
+    const cleanId = distributorId.trim();
+    const cleanPw = distributorPassword.trim();
+    if (cleanId.length < 3) {
+      setErrorMsg('Distributor ID is required (at least 3 characters).');
+      return;
+    }
+    if (cleanPw.length < 4) {
+      setErrorMsg('Password is required (at least 4 characters).');
+      return;
+    }
+
     const trimmedRate = commissionInput.trim();
     let parsedRate: number | null = null;
     if (trimmedRate !== '') {
@@ -129,8 +141,8 @@ function EditDistributorModal({
         email,
         city,
         district,
-        distributorId,
-        distributorPassword,
+        distributorId: cleanId,
+        distributorPassword: cleanPw,
         commissionRate: parsedRate,
         isActive,
       });
@@ -540,6 +552,11 @@ export function DistributorsTab({ copiedKey, onCopied, showToast, onCreateNew }:
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [editingItem, setEditingItem] = useState<ManagedDistributorRecord | null>(null);
   const [deletingItem, setDeletingItem] = useState<ManagedDistributorRecord | null>(null);
+  const [editingDefaultRate, setEditingDefaultRate] = useState(false);
+  const [defaultRateDraft, setDefaultRateDraft] = useState(
+    String(DEFAULT_FARE_SETTINGS.distributorCommissionPercent),
+  );
+  const [savingDefaultRate, setSavingDefaultRate] = useState(false);
 
   useEffect(() => {
     setLoading(true);
@@ -612,6 +629,25 @@ export function DistributorsTab({ copiedKey, onCopied, showToast, onCreateNew }:
     }
   };
 
+  const handleSaveDefaultRate = async (e: FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    const parsed = Number(defaultRateDraft);
+    if (!Number.isFinite(parsed) || parsed < 0 || parsed > 100) {
+      showToast('err', 'Enter a valid default commission rate between 0% and 100%.');
+      return;
+    }
+    setSavingDefaultRate(true);
+    try {
+      await saveDefaultDistributorCommissionPercent(parsed);
+      setEditingDefaultRate(false);
+      showToast('ok', `Global default distributor commission updated to ${formatRate(parsed)}.`);
+    } catch (err) {
+      showToast('err', err instanceof Error ? err.message : 'Could not update default commission.');
+    } finally {
+      setSavingDefaultRate(false);
+    }
+  };
+
   const handleDeleteConfirm = async () => {
     if (!deletingItem) return;
     setBusyKey(deletingItem.key);
@@ -628,6 +664,66 @@ export function DistributorsTab({ copiedKey, onCopied, showToast, onCreateNew }:
 
   return (
     <div className="space-y-5">
+      {/* Global Default Commission Sync Bar */}
+      <div className="rounded-2xl bg-[#111111] text-white px-4 py-3 sm:px-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <span className="w-8 h-8 rounded-xl bg-[#FFD600] text-[#111111] flex items-center justify-center shrink-0">
+            <Percent className="w-4 h-4" />
+          </span>
+          <div className="min-w-0">
+            <p className="text-xs font-extrabold text-white">
+              Global Default Distributor Commission:{' '}
+              <span className="text-[#FFD600] tabular-nums">{formatRate(defaultCommissionRate)}</span>
+            </p>
+            <p className="text-[11px] text-neutral-400 truncate">
+              Synced live via <code className="font-mono text-neutral-300">/app_config/fares/distributorCommissionPercent</code>
+            </p>
+          </div>
+        </div>
+
+        {editingDefaultRate ? (
+          <form onSubmit={handleSaveDefaultRate} className="flex items-center gap-2 shrink-0">
+            <input
+              type="number"
+              min={0}
+              max={100}
+              step={0.1}
+              value={defaultRateDraft}
+              onChange={(e) => setDefaultRateDraft(e.target.value)}
+              aria-label="Global default distributor commission percent"
+              className="w-20 px-3 py-1.5 rounded-xl bg-white text-[#111111] text-xs font-extrabold tabular-nums focus:outline-none focus:ring-2 focus:ring-[#FFD600]"
+            />
+            <button
+              type="submit"
+              disabled={savingDefaultRate}
+              className="px-3 py-1.5 rounded-xl bg-[#FFD600] hover:bg-[#F2C900] disabled:opacity-60 text-[#111111] text-xs font-extrabold cursor-pointer inline-flex items-center gap-1"
+            >
+              {savingDefaultRate && <Loader2 className="w-3 h-3 animate-spin" />}
+              Save
+            </button>
+            <button
+              type="button"
+              onClick={() => setEditingDefaultRate(false)}
+              className="px-2.5 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-white text-xs font-bold cursor-pointer"
+            >
+              Cancel
+            </button>
+          </form>
+        ) : (
+          <button
+            type="button"
+            onClick={() => {
+              setDefaultRateDraft(String(defaultCommissionRate));
+              setEditingDefaultRate(true);
+            }}
+            className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#FFD600] hover:bg-[#F2C900] text-[#111111] text-xs font-extrabold shrink-0 cursor-pointer"
+          >
+            <Pencil className="w-3.5 h-3.5" />
+            Edit Default %
+          </button>
+        )}
+      </div>
+
       {/* Toolbar: Filter Pills + Search + Add */}
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-2">
@@ -695,7 +791,7 @@ export function DistributorsTab({ copiedKey, onCopied, showToast, onCreateNew }:
           <p className="font-display text-lg font-bold text-[#111111]">No distributors found</p>
           <p className="text-xs text-neutral-500">
             {items.length === 0
-              ? 'Approved or newly created distributors from /distributors and /distributor_status will appear here.'
+              ? 'Only approved distributors with both a Distributor ID and Password provisioned appear here.'
               : 'Try adjusting your status filter or search query.'}
           </p>
         </div>

@@ -167,7 +167,7 @@ export function FaresTab({ showToast }: FaresTabProps) {
           </div>
           <div>
             <label className="block text-xs font-bold text-neutral-700 mb-1">
-              Distributor Commission (%)
+              Default Distributor Commission (%)
             </label>
             <input
               type="number"
@@ -183,6 +183,9 @@ export function FaresTab({ showToast }: FaresTabProps) {
               }
               className="w-full px-3.5 py-2.5 rounded-xl bg-[#F7F7F4] border border-[#D9D9D2] text-sm font-bold text-[#111111] tabular-nums focus:outline-none focus:ring-2 focus:ring-[#111111]"
             />
+            <p className="text-[11px] text-neutral-500 mt-1">
+              Stored at <code className="font-mono">/app_config/fares/distributorCommissionPercent</code> (default 2%).
+            </p>
           </div>
         </div>
       </div>
