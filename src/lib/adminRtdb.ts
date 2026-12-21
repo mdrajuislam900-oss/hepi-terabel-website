@@ -12,6 +12,9 @@ import {
 import {
   APP_CONFIG_PATH,
   APP_RATING_PATH,
+  DISTRIBUTOR_COLLECTION,
+  DISTRIBUTOR_STATUS_COLLECTION,
+  DISTRIBUTORS_COLLECTION,
   RATINGS_COLLECTION,
   resolveKycImageSrc,
   rtdb,
@@ -555,3 +558,518 @@ export async function deleteRatingAndRecalculate(ratingId: string): Promise<void
     throw new Error(msg);
   }
 }
+
+// ---------- MANAGED / ACTIVE DISTRIBUTORS ----------
+export interface ManagedDistributorRecord {
+  key: string;
+  referenceId: string;
+  distributorId: string;
+  distributorPassword: string;
+  fullName: string;
+  phone: string;
+  email: string;
+  city: string;
+  district: string;
+  location: string;
+  isActive: boolean;
+  rawStatus: string;
+  kycStatus: string;
+  commissionRate: number | null;
+  isCustomCommission: boolean;
+  defaultCommissionRate: number;
+  walletBalance: number;
+  totalEarned: number;
+  teamCount: number;
+  onlineCount: number;
+  hasInDistributors: boolean;
+  hasInStatus: boolean;
+  createdAt: Date | null;
+  updatedAt: Date | null;
+}
+
+function parseOptionalNumber(raw: unknown): number | null {
+  if (raw === null || raw === undefined || raw === '') return null;
+  const n = Number(raw);
+  return Number.isFinite(n) && n >= 0 ? n : null;
+}
+
+function countCollectionField(raw: unknown): number | null {
+  if (typeof raw === 'number' && Number.isFinite(raw) && raw >= 0) {
+    return Math.floor(raw);
+  }
+  if (Array.isArray(raw)) {
+    return raw.length;
+  }
+  if (raw && typeof raw === 'object') {
+    return Object.keys(raw as Record<string, unknown>).length;
+  }
+  return null;
+}
+
+function formatLocationParts(city: string, district: string, fallback: string): string {
+  if (city && district && city.toLowerCase() !== district.toLowerCase()) {
+    return `${city}, ${district}`;
+  }
+  return city || district || fallback || '';
+}
+
+export function subscribeToManagedDistributors(
+  onChange: (items: ManagedDistributorRecord[], defaultCommissionRate: number) => void,
+  onError?: (msg: string) => void,
+): () => void {
+  let distributorsRaw: Record<string, unknown> = {};
+  let statusRaw: Record<string, unknown> = {};
+  let captainsRaw: Record<string, unknown> = {};
+  let defaultCommissionRate = DEFAULT_FARE_SETTINGS.distributorCommissionPercent;
+  let distLoaded = false;
+  let statusLoaded = false;
+
+  const emit = () => {
+    if (!distLoaded && !statusLoaded) return;
+
+    // Pre-aggregate captain team & online counts keyed by normalized distributor identifier
+    const teamByDistKey = new Map<string, { total: number; online: number }>();
+    for (const capEntry of Object.values(captainsRaw)) {
+      if (!capEntry || typeof capEntry !== 'object') continue;
+      const cap = capEntry as Record<string, unknown>;
+      const refCandidates = [
+        cap.distributorId,
+        cap.distributorRef,
+        cap.referredBy,
+        cap.distributorCode,
+        cap.distributorKey,
+      ]
+        .map((v) => String(v ?? '').trim().toLowerCase())
+        .filter(Boolean);
+      if (refCandidates.length === 0) continue;
+
+      const isOnline = Boolean(
+        cap.isOnline === true ||
+          cap.online === true ||
+          String(cap.onlineStatus ?? cap.availability ?? '').trim().toLowerCase() === 'online',
+      );
+      const uniqueKeys = new Set(refCandidates);
+      for (const k of uniqueKeys) {
+        const curr = teamByDistKey.get(k) ?? { total: 0, online: 0 };
+        curr.total += 1;
+        if (isOnline) curr.online += 1;
+        teamByDistKey.set(k, curr);
+      }
+    }
+
+    const keys = new Set<string>([...Object.keys(distributorsRaw), ...Object.keys(statusRaw)]);
+    const items: ManagedDistributorRecord[] = [];
+
+    for (const key of keys) {
+      const distVal = distributorsRaw[key];
+      const statusVal = statusRaw[key];
+      const hasInDistributors = Boolean(distVal && typeof distVal === 'object');
+      const hasInStatus = Boolean(statusVal && typeof statusVal === 'object');
+      if (!hasInDistributors && !hasInStatus) continue;
+
+      const distObj = hasInDistributors ? (distVal as Record<string, unknown>) : {};
+      const statusObj = hasInStatus ? (statusVal as Record<string, unknown>) : {};
+
+      const combinedStatus = String(distObj.status ?? statusObj.status ?? '').trim().toLowerCase();
+
+      // If entry exists only in /distributor_status, only include approved/active/inactive/verified records
+      if (!hasInDistributors) {
+        const isAllowedStatus =
+          combinedStatus === 'approved' ||
+          combinedStatus === 'active' ||
+          combinedStatus === 'inactive' ||
+          combinedStatus === 'verified' ||
+          combinedStatus === 'suspended' ||
+          combinedStatus === 'blocked';
+        if (!isAllowedStatus) continue;
+      }
+
+      const explicitActiveFlag =
+        typeof distObj.active === 'boolean'
+          ? distObj.active
+          : typeof distObj.isActive === 'boolean'
+            ? distObj.isActive
+            : typeof statusObj.active === 'boolean'
+              ? statusObj.active
+              : typeof statusObj.isActive === 'boolean'
+                ? statusObj.isActive
+                : null;
+
+      let isActive = true;
+      if (explicitActiveFlag !== null) {
+        isActive = explicitActiveFlag;
+      } else if (
+        combinedStatus === 'inactive' ||
+        combinedStatus === 'disabled' ||
+        combinedStatus === 'blocked' ||
+        combinedStatus === 'suspended' ||
+        combinedStatus === 'rejected'
+      ) {
+        isActive = false;
+      } else if (combinedStatus === 'active' || combinedStatus === 'approved' || combinedStatus === 'verified') {
+        isActive = true;
+      }
+
+      const referenceId = String(
+        distObj.referenceId ?? statusObj.referenceId ?? statusObj.referenceNumber ?? key,
+      ).trim();
+      const distributorId = String(distObj.distributorId ?? statusObj.distributorId ?? '').trim();
+      const distributorPassword = String(
+        distObj.distributorPassword ??
+          distObj.password ??
+          statusObj.distributorPassword ??
+          statusObj.password ??
+          '',
+      ).trim();
+
+      const fullName =
+        String(
+          distObj.fullName ?? distObj.name ?? statusObj.fullName ?? statusObj.name ?? 'Distributor',
+        ).trim() || 'Distributor';
+      const phone = String(
+        distObj.phone ??
+          distObj.mobile ??
+          distObj.mobileNumber ??
+          statusObj.phone ??
+          statusObj.mobileNumber ??
+          '',
+      ).trim();
+      const email = String(distObj.email ?? statusObj.email ?? '').trim();
+      const city = String(distObj.city ?? statusObj.city ?? '').trim();
+      const district = String(distObj.district ?? statusObj.district ?? '').trim();
+      const rawArea = String(
+        distObj.cityArea ??
+          distObj.location ??
+          distObj.area ??
+          statusObj.cityArea ??
+          statusObj.location ??
+          statusObj.area ??
+          '',
+      ).trim();
+      const location = formatLocationParts(city, district, rawArea);
+
+      const customCommission = parseOptionalNumber(
+        distObj.customCommissionRate ??
+          distObj.commissionRate ??
+          distObj.commissionPercent ??
+          distObj.commission ??
+          statusObj.customCommissionRate ??
+          statusObj.commissionRate ??
+          statusObj.commissionPercent,
+      );
+      const isCustomCommission =
+        customCommission !== null ||
+        Boolean(distObj.isCustomCommission || statusObj.isCustomCommission);
+
+      const walletBalance = toNum(
+        distObj.wallet ??
+          distObj.walletBalance ??
+          distObj.balance ??
+          statusObj.wallet ??
+          statusObj.walletBalance,
+        0,
+      );
+      const totalEarned = toNum(
+        distObj.totalEarned ??
+          distObj.totalEarnings ??
+          distObj.earned ??
+          distObj.lifetimeEarnings ??
+          statusObj.totalEarned ??
+          statusObj.totalEarnings,
+        0,
+      );
+
+      // Explicit team/online counts on the distributor record, falling back to /captains match
+      const matchedStats =
+        (distributorId ? teamByDistKey.get(distributorId.toLowerCase()) : undefined) ??
+        (referenceId ? teamByDistKey.get(referenceId.toLowerCase()) : undefined) ??
+        teamByDistKey.get(key.toLowerCase()) ?? { total: 0, online: 0 };
+
+      const explicitTeam = countCollectionField(
+        distObj.teamCount ?? distObj.totalTeam ?? distObj.captainsCount ?? distObj.team ?? statusObj.teamCount,
+      );
+      const explicitOnline = countCollectionField(
+        distObj.onlineCount ??
+          distObj.onlineTeam ??
+          distObj.onlineCaptains ??
+          distObj.activeTeam ??
+          statusObj.onlineCount,
+      );
+
+      items.push({
+        key,
+        referenceId,
+        distributorId,
+        distributorPassword,
+        fullName,
+        phone,
+        email,
+        city,
+        district,
+        location,
+        isActive,
+        rawStatus: combinedStatus || (isActive ? 'active' : 'inactive'),
+        kycStatus: String(distObj.kycStatus ?? statusObj.kycStatus ?? 'Verified').trim(),
+        commissionRate: customCommission,
+        isCustomCommission,
+        defaultCommissionRate,
+        walletBalance,
+        totalEarned,
+        teamCount: explicitTeam ?? matchedStats.total,
+        onlineCount: explicitOnline ?? matchedStats.online,
+        hasInDistributors,
+        hasInStatus,
+        createdAt: parseTs(distObj.createdAt ?? statusObj.createdAt),
+        updatedAt: parseTs(distObj.updatedAt ?? statusObj.updatedAt),
+      });
+    }
+
+    items.sort((a, b) => {
+      if (a.isActive !== b.isActive) return a.isActive ? -1 : 1;
+      const ta = b.updatedAt?.getTime() ?? b.createdAt?.getTime() ?? 0;
+      const tb = a.updatedAt?.getTime() ?? a.createdAt?.getTime() ?? 0;
+      return ta - tb;
+    });
+
+    onChange(items, defaultCommissionRate);
+  };
+
+  const unsubDist = onValue(
+    dbRef(rtdb, DISTRIBUTORS_COLLECTION),
+    (snapshot) => {
+      distributorsRaw = snapshot.exists() ? ((snapshot.val() as Record<string, unknown>) ?? {}) : {};
+      distLoaded = true;
+      emit();
+    },
+    (error) => {
+      const msg = formatErr(error);
+      console.error('RTDB /distributors listener failed:', msg);
+      distLoaded = true;
+      onError?.(msg);
+      emit();
+    },
+  );
+
+  const unsubStatus = onValue(
+    dbRef(rtdb, DISTRIBUTOR_STATUS_COLLECTION),
+    (snapshot) => {
+      statusRaw = snapshot.exists() ? ((snapshot.val() as Record<string, unknown>) ?? {}) : {};
+      statusLoaded = true;
+      emit();
+    },
+    (error) => {
+      const msg = formatErr(error);
+      console.error('RTDB /distributor_status listener failed:', msg);
+      statusLoaded = true;
+      onError?.(msg);
+      emit();
+    },
+  );
+
+  const unsubCaptains = onValue(
+    dbRef(rtdb, CAPTAINS_COLLECTION),
+    (snapshot) => {
+      captainsRaw = snapshot.exists() ? ((snapshot.val() as Record<string, unknown>) ?? {}) : {};
+      emit();
+    },
+    () => {
+      // Optional enrichment; do not block distributors list if captains cannot be read
+    },
+  );
+
+  const unsubFares = onValue(
+    dbRef(rtdb, FARES_PATH),
+    (snapshot) => {
+      if (snapshot.exists()) {
+        const val = snapshot.val() as Record<string, unknown>;
+        const commObj =
+          val.commission && typeof val.commission === 'object'
+            ? (val.commission as Record<string, unknown>)
+            : {};
+        defaultCommissionRate = toNum(
+          commObj.distributorPercent ?? val.distributorCommissionPercent,
+          DEFAULT_FARE_SETTINGS.distributorCommissionPercent,
+        );
+      } else {
+        defaultCommissionRate = DEFAULT_FARE_SETTINGS.distributorCommissionPercent;
+      }
+      emit();
+    },
+    () => {
+      // Keep default fallback rate
+    },
+  );
+
+  return () => {
+    unsubDist();
+    unsubStatus();
+    unsubCaptains();
+    unsubFares();
+  };
+}
+
+export async function toggleManagedDistributorActive(
+  item: ManagedDistributorRecord,
+  nextActive: boolean,
+): Promise<void> {
+  const key = item.key;
+  const timestamp = rtdbServerTimestamp();
+  const updates: Record<string, unknown> = {
+    [`${DISTRIBUTORS_COLLECTION}/${key}/referenceId`]: item.referenceId || key,
+    [`${DISTRIBUTORS_COLLECTION}/${key}/fullName`]: item.fullName,
+    [`${DISTRIBUTORS_COLLECTION}/${key}/phone`]: item.phone,
+    [`${DISTRIBUTORS_COLLECTION}/${key}/cityArea`]: item.location,
+    [`${DISTRIBUTORS_COLLECTION}/${key}/active`]: nextActive,
+    [`${DISTRIBUTORS_COLLECTION}/${key}/isActive`]: nextActive,
+    [`${DISTRIBUTORS_COLLECTION}/${key}/status`]: nextActive ? 'active' : 'inactive',
+    [`${DISTRIBUTORS_COLLECTION}/${key}/updatedAt`]: timestamp,
+    [`${DISTRIBUTOR_STATUS_COLLECTION}/${key}/referenceId`]: item.referenceId || key,
+    [`${DISTRIBUTOR_STATUS_COLLECTION}/${key}/fullName`]: item.fullName,
+    [`${DISTRIBUTOR_STATUS_COLLECTION}/${key}/active`]: nextActive,
+    [`${DISTRIBUTOR_STATUS_COLLECTION}/${key}/isActive`]: nextActive,
+    [`${DISTRIBUTOR_STATUS_COLLECTION}/${key}/status`]: nextActive ? 'approved' : 'inactive',
+    [`${DISTRIBUTOR_STATUS_COLLECTION}/${key}/updatedAt`]: timestamp,
+  };
+  if (item.distributorId) {
+    updates[`${DISTRIBUTORS_COLLECTION}/${key}/distributorId`] = item.distributorId;
+    updates[`${DISTRIBUTOR_STATUS_COLLECTION}/${key}/distributorId`] = item.distributorId;
+  }
+
+  try {
+    await rtdbUpdate(dbRef(rtdb), updates);
+  } catch (error) {
+    const msg = formatErr(error);
+    console.error('RTDB toggle distributor active failed:', msg);
+    throw new Error(msg);
+  }
+}
+
+export interface UpdateManagedDistributorPayload {
+  fullName: string;
+  phone: string;
+  email: string;
+  city: string;
+  district: string;
+  distributorId: string;
+  distributorPassword: string;
+  commissionRate: number | null;
+  isActive: boolean;
+}
+
+export async function updateManagedDistributor(
+  item: ManagedDistributorRecord,
+  payload: UpdateManagedDistributorPayload,
+): Promise<void> {
+  const key = item.key;
+  const fullName = payload.fullName.trim();
+  const phone = payload.phone.replace(/\D/g, '').slice(0, 10);
+  const email = payload.email.trim().toLowerCase();
+  const city = payload.city.trim();
+  const district = payload.district.trim();
+  const distributorId = payload.distributorId.trim();
+  const distributorPassword = payload.distributorPassword.trim();
+  const isActive = Boolean(payload.isActive);
+
+  if (fullName.length < 2) {
+    throw new Error('Enter a valid distributor name (at least 2 characters).');
+  }
+  if (phone && !/^[0-9]{10}$/.test(phone)) {
+    throw new Error('Mobile number must be 10 digits.');
+  }
+  if (distributorId && distributorId.length < 3) {
+    throw new Error('Distributor ID must be at least 3 characters.');
+  }
+  if (distributorPassword && distributorPassword.length < 4) {
+    throw new Error('Password must be at least 4 characters.');
+  }
+  if (
+    payload.commissionRate !== null &&
+    (!Number.isFinite(payload.commissionRate) || payload.commissionRate < 0 || payload.commissionRate > 100)
+  ) {
+    throw new Error('Commission rate must be between 0% and 100%.');
+  }
+
+  const location = formatLocationParts(city, district, item.location);
+  const timestamp = rtdbServerTimestamp();
+  const hasCustom = payload.commissionRate !== null;
+
+  const updates: Record<string, unknown> = {
+    [`${DISTRIBUTORS_COLLECTION}/${key}/referenceId`]: item.referenceId || key,
+    [`${DISTRIBUTORS_COLLECTION}/${key}/fullName`]: fullName,
+    [`${DISTRIBUTORS_COLLECTION}/${key}/phone`]: phone,
+    [`${DISTRIBUTORS_COLLECTION}/${key}/email`]: email,
+    [`${DISTRIBUTORS_COLLECTION}/${key}/city`]: city,
+    [`${DISTRIBUTORS_COLLECTION}/${key}/district`]: district,
+    [`${DISTRIBUTORS_COLLECTION}/${key}/cityArea`]: location,
+    [`${DISTRIBUTORS_COLLECTION}/${key}/active`]: isActive,
+    [`${DISTRIBUTORS_COLLECTION}/${key}/isActive`]: isActive,
+    [`${DISTRIBUTORS_COLLECTION}/${key}/status`]: isActive ? 'active' : 'inactive',
+    [`${DISTRIBUTORS_COLLECTION}/${key}/commissionRate`]: hasCustom ? payload.commissionRate : null,
+    [`${DISTRIBUTORS_COLLECTION}/${key}/customCommissionRate`]: hasCustom ? payload.commissionRate : null,
+    [`${DISTRIBUTORS_COLLECTION}/${key}/isCustomCommission`]: hasCustom,
+    [`${DISTRIBUTORS_COLLECTION}/${key}/updatedAt`]: timestamp,
+
+    [`${DISTRIBUTOR_STATUS_COLLECTION}/${key}/referenceId`]: item.referenceId || key,
+    [`${DISTRIBUTOR_STATUS_COLLECTION}/${key}/fullName`]: fullName,
+    [`${DISTRIBUTOR_STATUS_COLLECTION}/${key}/city`]: city,
+    [`${DISTRIBUTOR_STATUS_COLLECTION}/${key}/district`]: district,
+    [`${DISTRIBUTOR_STATUS_COLLECTION}/${key}/cityArea`]: location,
+    [`${DISTRIBUTOR_STATUS_COLLECTION}/${key}/active`]: isActive,
+    [`${DISTRIBUTOR_STATUS_COLLECTION}/${key}/isActive`]: isActive,
+    [`${DISTRIBUTOR_STATUS_COLLECTION}/${key}/status`]: isActive ? 'approved' : 'inactive',
+    [`${DISTRIBUTOR_STATUS_COLLECTION}/${key}/commissionRate`]: hasCustom ? payload.commissionRate : null,
+    [`${DISTRIBUTOR_STATUS_COLLECTION}/${key}/updatedAt`]: timestamp,
+  };
+
+  if (distributorId) {
+    updates[`${DISTRIBUTORS_COLLECTION}/${key}/distributorId`] = distributorId;
+    updates[`${DISTRIBUTOR_STATUS_COLLECTION}/${key}/distributorId`] = distributorId;
+  }
+  if (distributorPassword) {
+    updates[`${DISTRIBUTORS_COLLECTION}/${key}/distributorPassword`] = distributorPassword;
+    updates[`${DISTRIBUTORS_COLLECTION}/${key}/password`] = distributorPassword;
+    updates[`${DISTRIBUTOR_STATUS_COLLECTION}/${key}/distributorPassword`] = distributorPassword;
+  }
+
+  // Keep /distributor_applications synced only if a record already exists there
+  try {
+    const appSnap = await rtdbGet(dbRef(rtdb, `${DISTRIBUTOR_COLLECTION}/${key}`));
+    if (appSnap.exists()) {
+      updates[`${DISTRIBUTOR_COLLECTION}/${key}/fullName`] = fullName;
+      updates[`${DISTRIBUTOR_COLLECTION}/${key}/phone`] = phone;
+      updates[`${DISTRIBUTOR_COLLECTION}/${key}/email`] = email;
+      updates[`${DISTRIBUTOR_COLLECTION}/${key}/city`] = city;
+      updates[`${DISTRIBUTOR_COLLECTION}/${key}/district`] = district;
+      updates[`${DISTRIBUTOR_COLLECTION}/${key}/cityArea`] = location;
+      updates[`${DISTRIBUTOR_COLLECTION}/${key}/commissionRate`] = hasCustom ? payload.commissionRate : null;
+      updates[`${DISTRIBUTOR_COLLECTION}/${key}/updatedAt`] = timestamp;
+      if (distributorId) {
+        updates[`${DISTRIBUTOR_COLLECTION}/${key}/distributorId`] = distributorId;
+      }
+      if (distributorPassword) {
+        updates[`${DISTRIBUTOR_COLLECTION}/${key}/distributorPassword`] = distributorPassword;
+      }
+    }
+    await rtdbUpdate(dbRef(rtdb), updates);
+  } catch (error) {
+    const msg = formatErr(error);
+    console.error('RTDB update managed distributor failed:', msg);
+    throw new Error(msg);
+  }
+}
+
+export async function deleteManagedDistributor(item: ManagedDistributorRecord): Promise<void> {
+  const key = item.key;
+  const updates: Record<string, unknown> = {
+    [`${DISTRIBUTORS_COLLECTION}/${key}`]: null,
+    [`${DISTRIBUTOR_STATUS_COLLECTION}/${key}`]: null,
+  };
+  try {
+    await rtdbUpdate(dbRef(rtdb), updates);
+  } catch (error) {
+    const msg = formatErr(error);
+    console.error('RTDB delete managed distributor failed:', msg);
+    throw new Error(msg);
+  }
+}
+

@@ -2,6 +2,7 @@ import {
   AlertCircle,
   ArrowLeft,
   Bike,
+  Briefcase,
   Car,
   Check,
   CheckCircle2,
@@ -53,6 +54,7 @@ import {
 } from '../lib/firebase';
 import { CaptainsTab } from './admin/CaptainsTab';
 import { DistributorCredentialsModal } from './admin/DistributorCredentialsModal';
+import { DistributorsTab } from './admin/DistributorsTab';
 import { FaresTab } from './admin/FaresTab';
 import { RatingsModerationTab } from './admin/RatingsModerationTab';
 import { RidesTab } from './admin/RidesTab';
@@ -67,6 +69,7 @@ interface AdminPanelProps {
 type StatusFilter = 'all' | 'Pending' | 'Approved' | 'Rejected';
 type AdminSectionTab =
   | 'applications'
+  | 'distributors'
   | 'config'
   | 'users'
   | 'captains'
@@ -76,7 +79,8 @@ type AdminSectionTab =
   | 'ratings';
 
 const ADMIN_TABS: { key: AdminSectionTab; label: string; icon: typeof Users }[] = [
-  { key: 'applications', label: 'Distributors', icon: FileImage },
+  { key: 'applications', label: 'Applications', icon: FileImage },
+  { key: 'distributors', label: 'Distributors', icon: Briefcase },
   { key: 'users', label: 'Users / Riders', icon: Users },
   { key: 'captains', label: 'Captains & KYC', icon: Bike },
   { key: 'rides', label: 'Rides', icon: Car },
@@ -1277,6 +1281,16 @@ export function AdminPanel({ liveStats, onExit }: AdminPanelProps) {
               </div>
             )}
           </div>
+        )}
+
+        {/* Dedicated Tab: Active / Approved Distributors */}
+        {activeTab === 'distributors' && (
+          <DistributorsTab
+            copiedKey={copiedKey}
+            onCopied={handleCopied}
+            showToast={showToast}
+            onCreateNew={() => setCredModal({ mode: 'create' })}
+          />
         )}
 
         {/* Tab 2: App Update Controls (/app_config) */}
