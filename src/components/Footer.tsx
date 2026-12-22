@@ -4,10 +4,24 @@ import { APP_CONFIG } from '../config/appConfig';
 interface FooterProps {
   onDownloadClick: () => void;
   onPrivacyClick: () => void;
+  onTermsClick: () => void;
   onAdminClick: () => void;
+  onNavigateHome?: (sectionId?: string) => void;
 }
 
-export function Footer({ onDownloadClick, onPrivacyClick, onAdminClick }: FooterProps) {
+export function Footer({
+  onDownloadClick,
+  onPrivacyClick,
+  onTermsClick,
+  onAdminClick,
+  onNavigateHome,
+}: FooterProps) {
+  const handleHomeNav = (event: React.MouseEvent<HTMLAnchorElement>, sectionId?: string) => {
+    if (!onNavigateHome) return;
+    event.preventDefault();
+    onNavigateHome(sectionId);
+  };
+
   return (
     <footer className="bg-[#111111] text-white border-t border-white/10">
       <div className="max-w-7xl mx-auto px-5 sm:px-8 py-14 sm:py-16">
@@ -15,7 +29,8 @@ export function Footer({ onDownloadClick, onPrivacyClick, onAdminClick }: Footer
           {/* Brand */}
           <div className="md:col-span-5 space-y-4">
             <a
-              href="#home"
+              href="/"
+              onClick={(e) => handleHomeNav(e)}
               className="inline-flex items-center gap-2.5 font-display text-xl font-extrabold tracking-tight text-white"
             >
               <img
@@ -35,7 +50,11 @@ export function Footer({ onDownloadClick, onPrivacyClick, onAdminClick }: Footer
             <h4 className="font-display text-sm font-bold text-white">Quick Links</h4>
             <ul className="space-y-2.5 text-sm text-neutral-400">
               <li>
-                <a href="#home" className="hover:text-[#FFD600] transition-colors">
+                <a
+                  href="/"
+                  onClick={(e) => handleHomeNav(e)}
+                  className="hover:text-[#FFD600] transition-colors"
+                >
                   Home
                 </a>
               </li>
@@ -49,18 +68,37 @@ export function Footer({ onDownloadClick, onPrivacyClick, onAdminClick }: Footer
                 </button>
               </li>
               <li>
-                <a href="#distributor" className="hover:text-[#FFD600] transition-colors">
+                <a
+                  href="/#distributor"
+                  onClick={(e) => handleHomeNav(e, 'distributor')}
+                  className="hover:text-[#FFD600] transition-colors"
+                >
                   Become a Distributor
                 </a>
               </li>
               <li>
-                <button
-                  type="button"
-                  onClick={onPrivacyClick}
-                  className="hover:text-[#FFD600] transition-colors cursor-pointer"
+                <a
+                  href="/privacy-policy"
+                  onClick={(e) => {
+                    e.preventDefault();
+                    onPrivacyClick();
+                  }}
+                  className="hover:text-[#FFD600] transition-colors"
                 >
                   Privacy Policy
-                </button>
+                </a>
+              </li>
+              <li>
+                <a
+                  href="/terms"
+                  onClick={(e) => {
+                    e.preventDefault();
+                    onTermsClick();
+                  }}
+                  className="hover:text-[#FFD600] transition-colors"
+                >
+                  Terms &amp; Conditions
+                </a>
               </li>
             </ul>
           </div>
@@ -102,15 +140,37 @@ export function Footer({ onDownloadClick, onPrivacyClick, onAdminClick }: Footer
           </div>
         </div>
 
-        <div className="pt-8 flex flex-wrap items-center justify-between gap-3 text-xs text-neutral-400">
+        <div className="pt-8 flex flex-wrap items-center justify-between gap-4 text-xs text-neutral-400">
           <p>&copy; {new Date().getFullYear()} {APP_CONFIG.brandName}. All rights reserved.</p>
-          <button
-            type="button"
-            onClick={onAdminClick}
-            className="text-neutral-400 hover:text-[#FFD600] font-semibold transition-colors cursor-pointer"
-          >
-            Admin Panel
-          </button>
+          <div className="flex flex-wrap items-center gap-5">
+            <a
+              href="/privacy-policy"
+              onClick={(e) => {
+                e.preventDefault();
+                onPrivacyClick();
+              }}
+              className="hover:text-[#FFD600] font-medium transition-colors"
+            >
+              Privacy Policy
+            </a>
+            <a
+              href="/terms"
+              onClick={(e) => {
+                e.preventDefault();
+                onTermsClick();
+              }}
+              className="hover:text-[#FFD600] font-medium transition-colors"
+            >
+              Terms &amp; Conditions
+            </a>
+            <button
+              type="button"
+              onClick={onAdminClick}
+              className="text-neutral-400 hover:text-[#FFD600] font-semibold transition-colors cursor-pointer"
+            >
+              Admin Panel
+            </button>
+          </div>
         </div>
       </div>
     </footer>

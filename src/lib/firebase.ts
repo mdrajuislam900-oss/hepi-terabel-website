@@ -744,9 +744,13 @@ export function subscribeToAllDistributorApplications(
         const voterId = resolveKycImageSrc(docsObj.voterId ?? docsObj.voter ?? docsObj.voterUrl);
         const hasAnyDoc = Boolean(aadhaar || pan || voterId);
 
-        const rawDistId = String(obj.distributorId ?? '').trim();
+        const rawDistId = String(obj.distributorId ?? obj.distributor_id ?? '').trim();
         const rawDistPass = String(
-          obj.distributorPassword ?? obj.password ?? obj.loginPassword ?? '',
+          obj.distributorPassword ??
+            obj.distributor_password ??
+            obj.password ??
+            obj.loginPassword ??
+            '',
         ).trim();
         const rawRejection = String(obj.rejectionReason ?? '').trim();
 

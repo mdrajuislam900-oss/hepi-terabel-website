@@ -223,6 +223,7 @@ export function AdminPanel({ liveStats, onExit }: AdminPanelProps) {
   >(null);
   const [revealedPasswords, setRevealedPasswords] = useState<Record<string, boolean>>({});
   const [revealedInlineInputs, setRevealedInlineInputs] = useState<Record<string, boolean>>({});
+  const [expandedDocs, setExpandedDocs] = useState<Record<string, boolean>>({});
 
   // App config controls (/app_config)
   const [appConfig, setAppConfig] = useState<AppUpdateConfig>({
@@ -391,6 +392,22 @@ export function AdminPanel({ liveStats, onExit }: AdminPanelProps) {
     try {
       await updateDistributorApplicationStatus(record, nextStatus);
       const hasCreds = Boolean(record.distributorId?.trim() && record.distributorPassword?.trim());
+      setRecords((prev) =>
+        prev.map((item) =>
+          item.referenceId === record.referenceId
+            ? {
+                ...item,
+                status: nextStatus === 'approved' ? 'Approved' : 'Rejected',
+                ...(nextStatus === 'rejected'
+                  ? { distributorId: null, distributorPassword: null }
+                  : {}),
+              }
+            : item,
+        ),
+      );
+      if (nextStatus === 'approved' && hasCreds) {
+        setExpandedDocs((prev) => ({ ...prev, [record.referenceId]: false }));
+      }
       if (nextStatus === 'rejected') {
         showToast('ok', `${record.referenceId} rejected and removed from active Distributors.`);
       } else if (!hasCreds) {
@@ -440,10 +457,27 @@ export function AdminPanel({ liveStats, onExit }: AdminPanelProps) {
 
   const handleVerifyAndActivate = async (record: AdminDistributorRecord) => {
     const draft = getCredDraft(record);
+    const cleanId = draft.id.trim();
+    const cleanPw = draft.password.trim();
     setBusyRef(record.referenceId);
     try {
-      await verifyAndActivateDistributor(record, draft.id, draft.password);
-      showToast('ok', `${record.referenceId} verified & activated with ID ${draft.id.trim()}.`);
+      await verifyAndActivateDistributor(record, cleanId, cleanPw);
+      setRecords((prev) =>
+        prev.map((item) =>
+          item.referenceId === record.referenceId
+            ? {
+                ...item,
+                status: 'Approved',
+                kycStatus: 'Verified',
+                distributorId: cleanId,
+                distributorPassword: cleanPw,
+                rejectionReason: null,
+              }
+            : item,
+        ),
+      );
+      setExpandedDocs((prev) => ({ ...prev, [record.referenceId]: false }));
+      showToast('ok', `${record.referenceId} verified & activated with ID ${cleanId}.`);
     } catch (err) {
       showToast('err', err instanceof Error ? err.message : 'Could not verify & activate account.');
     } finally {
@@ -1019,12 +1053,62 @@ export function AdminPanel({ liveStats, onExit }: AdminPanelProps) {
                       )}
 
                       {/* Base64 / URL KYC Viewer */}
-                      <div className="space-y-3">
-                        <h3 className="font-display text-sm font-extrabold text-[#111111]">
-                          KYC Documents
-                        </h3>
-                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                          {KYC_SLOTS.map(({ key, label }) => {
+                      {(() => {
+                        const isApproved = record.status === 'Approved';
+                        const hasSavedId = Boolean(record.distributorId?.trim());
+                        const hasSavedPassword = Boolean(record.distributorPassword?.trim());
+                        const credentialsComplete = hasSavedId && hasSavedPassword;
+                        const docsAutoHidden = isApproved && credentialsComplete;
+                        const isExpanded = Boolean(expandedDocs[record.referenceId]);
+                        const showDocsGrid = !docsAutoHidden || isExpanded;
+
+                        return (
+                          <div className="space-y-3">
+                            {docsAutoHidden ? (
+                              <div className="rounded-2xl bg-emerald-50 border border-emerald-200 px-4 py-3 flex flex-wrap items-center justify-between gap-2.5">
+                                <span className="inline-flex items-center gap-2 text-xs font-extrabold text-emerald-900">
+                                  <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                                  Credentials Ready — Docs Hidden
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setExpandedDocs((prev) => ({
+                                      ...prev,
+                                      [record.referenceId]: !prev[record.referenceId],
+                                    }))
+                                  }
+                                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white hover:bg-[#FFD600] border border-emerald-300 hover:border-[#E5BE00] text-[#111111] text-[11px] font-extrabold transition-colors cursor-pointer"
+                                >
+                                  {isExpanded ? (
+                                    <>
+                                      <EyeOff className="w-3.5 h-3.5" />
+                                      Hide Docs
+                                    </>
+                                  ) : (
+                                    <>
+                                      <Eye className="w-3.5 h-3.5" />
+                                      View Docs
+                                    </>
+                                  )}
+                                </button>
+                              </div>
+                            ) : (
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <h3 className="font-display text-sm font-extrabold text-[#111111]">
+                                  KYC Documents
+                                </h3>
+                                {isApproved && !credentialsComplete && (
+                                  <span className="text-[11px] font-bold text-amber-800 bg-amber-100 border border-amber-300 px-2.5 py-0.5 rounded-full">
+                                    Set Distributor ID &amp; Password to complete
+                                  </span>
+                                )}
+                              </div>
+                            )}
+
+                            {showDocsGrid && (
+                              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                                {KYC_SLOTS.map(({ key, label }) => {
                             const src = record.documents[key];
                             const docReview = record.kycReviews[key];
                             const slotBusy = busyRef === `${record.referenceId}_${key}`;
@@ -1156,11 +1240,14 @@ export function AdminPanel({ liveStats, onExit }: AdminPanelProps) {
                                     Not uploaded yet
                                   </div>
                                 )}
-                              </div>
-                            );
-                          })}
-                        </div>
-                      </div>
+                                </div>
+                                );
+                              })}
+                            </div>
+                            )}
+                          </div>
+                        );
+                      })()}
 
                       {/* Approve / Reject + Distributor ID & Password Issuing */}
                       <div className="pt-4 border-t border-[#E5E5DF] grid grid-cols-1 lg:grid-cols-12 gap-4 items-end">
@@ -1459,7 +1546,30 @@ export function AdminPanel({ liveStats, onExit }: AdminPanelProps) {
           mode={credModal.mode}
           record={credModal.mode === 'edit' ? credModal.record : null}
           onClose={() => setCredModal(null)}
-          onSuccess={(message) => showToast('ok', message)}
+          onSuccess={(message, saved) => {
+            if (saved) {
+              setRecords((prev) =>
+                prev.map((item) =>
+                  item.referenceId === saved.referenceId
+                    ? {
+                        ...item,
+                        distributorId: saved.distributorId,
+                        distributorPassword: saved.distributorPassword,
+                      }
+                    : item,
+                ),
+              );
+              setCredDrafts((prev) => ({
+                ...prev,
+                [saved.referenceId]: {
+                  id: saved.distributorId,
+                  password: saved.distributorPassword,
+                },
+              }));
+              setExpandedDocs((prev) => ({ ...prev, [saved.referenceId]: false }));
+            }
+            showToast('ok', message);
+          }}
         />
       )}
 

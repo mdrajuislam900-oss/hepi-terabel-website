@@ -22,7 +22,10 @@ interface DistributorCredentialsModalProps {
   mode: 'create' | 'edit';
   record?: AdminDistributorRecord | null;
   onClose: () => void;
-  onSuccess: (message: string) => void;
+  onSuccess: (
+    message: string,
+    saved?: { referenceId: string; distributorId: string; distributorPassword: string },
+  ) => void;
 }
 
 function generateDistributorId(seed = ''): string {
@@ -128,7 +131,11 @@ export function DistributorCredentialsModal({
     try {
       if (isEdit && record) {
         await updateDistributorCredentials(record, cleanId, cleanPw);
-        onSuccess(`Updated credentials for ${record.referenceId} (ID: ${cleanId}).`);
+        onSuccess(`Updated credentials for ${record.referenceId} (ID: ${cleanId}).`, {
+          referenceId: record.referenceId,
+          distributorId: cleanId,
+          distributorPassword: cleanPw,
+        });
       } else {
         const { referenceId } = await createDistributorByAdmin({
           fullName,
@@ -139,7 +146,11 @@ export function DistributorCredentialsModal({
           distributorId: cleanId,
           distributorPassword: cleanPw,
         });
-        onSuccess(`Distributor created (${referenceId}) with ID ${cleanId}.`);
+        onSuccess(`Distributor created (${referenceId}) with ID ${cleanId}.`, {
+          referenceId,
+          distributorId: cleanId,
+          distributorPassword: cleanPw,
+        });
       }
       onClose();
     } catch (err) {

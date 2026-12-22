@@ -11,7 +11,8 @@ import { ErrorBoundary } from './components/ErrorBoundary';
 import { Footer } from './components/Footer';
 import { Header } from './components/Header';
 import { HowItWorksSection } from './components/HowItWorksSection';
-import { DownloadApkModal, PrivacyPolicyModal } from './components/Modals';
+import { PrivacyPolicyPage, TermsAndConditionsPage } from './components/LegalPages';
+import { DownloadApkModal } from './components/Modals';
 import { PhoneMockup } from './components/PhoneMockup';
 import { ServicesSection } from './components/ServicesSection';
 import { APP_CONFIG } from './config/appConfig';
@@ -21,7 +22,9 @@ import {
   subscribeToLiveAppStats,
 } from './lib/firebase';
 
-type ActiveModal = 'download' | 'privacy' | null;
+type AppRoute = 'home' | 'admin' | 'privacy' | 'terms';
+
+const DEFAULT_TITLE = 'Hepi Terabel — Fast, Affordable & Reliable Rides in Your City';
 
 const INITIAL_LIVE_STATS: LiveAppStats = {
   downloads: null,
@@ -30,17 +33,20 @@ const INITIAL_LIVE_STATS: LiveAppStats = {
   ratingCount: 0,
 };
 
-function isAdminRouteActive(): boolean {
-  if (typeof window === 'undefined') return false;
-  return (
-    window.location.hash.toLowerCase() === '#admin' ||
-    window.location.pathname.replace(/\/+$/, '').toLowerCase() === '/admin'
-  );
+function resolveCurrentRoute(): AppRoute {
+  if (typeof window === 'undefined') return 'home';
+  const path = window.location.pathname.replace(/\/+$/, '').toLowerCase();
+  const hash = window.location.hash.toLowerCase();
+
+  if (hash === '#admin' || path === '/admin') return 'admin';
+  if (path === '/privacy-policy' || hash === '#privacy-policy') return 'privacy';
+  if (path === '/terms' || path === '/terms-and-conditions' || hash === '#terms') return 'terms';
+  return 'home';
 }
 
 export default function App() {
-  const [activeModal, setActiveModal] = useState<ActiveModal>(null);
-  const [showAdmin, setShowAdmin] = useState<boolean>(isAdminRouteActive);
+  const [downloadModalOpen, setDownloadModalOpen] = useState(false);
+  const [route, setRoute] = useState<AppRoute>(resolveCurrentRoute);
   const [liveStats, setLiveStats] = useState<LiveAppStats>(INITIAL_LIVE_STATS);
 
   useEffect(() => {
@@ -49,7 +55,7 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    const syncRoute = () => setShowAdmin(isAdminRouteActive());
+    const syncRoute = () => setRoute(resolveCurrentRoute());
     window.addEventListener('hashchange', syncRoute);
     window.addEventListener('popstate', syncRoute);
     return () => {
@@ -58,9 +64,47 @@ export default function App() {
     };
   }, []);
 
+  useEffect(() => {
+    if (route === 'privacy') {
+      document.title = `Privacy Policy — ${APP_CONFIG.brandName}`;
+    } else if (route === 'terms') {
+      document.title = `Terms & Conditions — ${APP_CONFIG.brandName}`;
+    } else if (route === 'admin') {
+      document.title = `Admin Panel — ${APP_CONFIG.brandName}`;
+    } else {
+      document.title = DEFAULT_TITLE;
+    }
+  }, [route]);
+
+  const navigateHome = (sectionId?: string) => {
+    const nextUrl = sectionId ? `/#${sectionId}` : '/';
+    if (window.location.pathname !== '/' || window.location.hash !== (sectionId ? `#${sectionId}` : '')) {
+      window.history.pushState({}, '', nextUrl);
+    }
+    setRoute('home');
+    if (sectionId) {
+      window.requestAnimationFrame(() => {
+        window.setTimeout(() => {
+          document.getElementById(sectionId)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }, 40);
+      });
+    } else {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+  };
+
+  const openLegal = (page: 'privacy' | 'terms') => {
+    const targetPath = page === 'privacy' ? '/privacy-policy' : '/terms';
+    if (window.location.pathname !== targetPath || window.location.hash) {
+      window.history.pushState({}, '', targetPath);
+    }
+    setRoute(page);
+    window.scrollTo({ top: 0, behavior: 'auto' });
+  };
+
   const openAdmin = () => {
     window.location.hash = '#admin';
-    setShowAdmin(true);
+    setRoute('admin');
     window.scrollTo({ top: 0, behavior: 'auto' });
   };
 
@@ -70,7 +114,7 @@ export default function App() {
     } else if (window.location.hash.toLowerCase() === '#admin') {
       window.history.pushState({}, '', window.location.pathname + window.location.search);
     }
-    setShowAdmin(false);
+    setRoute('home');
     window.scrollTo({ top: 0, behavior: 'auto' });
   };
 
@@ -88,7 +132,7 @@ export default function App() {
       document.body.removeChild(link);
       return;
     }
-    setActiveModal('download');
+    setDownloadModalOpen(true);
   };
 
   const scrollToDistributor = () => {
@@ -96,7 +140,7 @@ export default function App() {
     target?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   };
 
-  if (showAdmin) {
+  if (route === 'admin') {
     return (
       <ErrorBoundary>
         <AdminPanel liveStats={liveStats} onExit={exitAdmin} />
@@ -104,10 +148,51 @@ export default function App() {
     );
   }
 
+  if (route === 'privacy' || route === 'terms') {
+    return (
+      <ErrorBoundary>
+        <div className="min-h-screen flex flex-col bg-[#F7F7F4] text-[#111111]">
+          <Header
+            onDownloadClick={handleDownloadClick}
+            onAdminClick={openAdmin}
+            onNavigateHome={navigateHome}
+          />
+          <main className="flex-1">
+            {route === 'privacy' ? (
+              <PrivacyPolicyPage
+                onBackHome={() => navigateHome()}
+                onNavigateLegal={openLegal}
+              />
+            ) : (
+              <TermsAndConditionsPage
+                onBackHome={() => navigateHome()}
+                onNavigateLegal={openLegal}
+              />
+            )}
+          </main>
+          <Footer
+            onDownloadClick={handleDownloadClick}
+            onPrivacyClick={() => openLegal('privacy')}
+            onTermsClick={() => openLegal('terms')}
+            onAdminClick={openAdmin}
+            onNavigateHome={navigateHome}
+          />
+          {downloadModalOpen && (
+            <DownloadApkModal onClose={() => setDownloadModalOpen(false)} />
+          )}
+        </div>
+      </ErrorBoundary>
+    );
+  }
+
   return (
     <ErrorBoundary>
       <div id="home" className="min-h-screen flex flex-col bg-white text-[#111111]">
-        <Header onDownloadClick={handleDownloadClick} onAdminClick={openAdmin} />
+        <Header
+          onDownloadClick={handleDownloadClick}
+          onAdminClick={openAdmin}
+          onNavigateHome={navigateHome}
+        />
 
         <main className="flex-1">
           {/* Hero Section */}
@@ -181,15 +266,14 @@ export default function App() {
 
         <Footer
           onDownloadClick={handleDownloadClick}
-          onPrivacyClick={() => setActiveModal('privacy')}
+          onPrivacyClick={() => openLegal('privacy')}
+          onTermsClick={() => openLegal('terms')}
           onAdminClick={openAdmin}
+          onNavigateHome={navigateHome}
         />
 
-        {activeModal === 'download' && (
-          <DownloadApkModal onClose={() => setActiveModal(null)} />
-        )}
-        {activeModal === 'privacy' && (
-          <PrivacyPolicyModal onClose={() => setActiveModal(null)} />
+        {downloadModalOpen && (
+          <DownloadApkModal onClose={() => setDownloadModalOpen(false)} />
         )}
       </div>
     </ErrorBoundary>

@@ -743,12 +743,20 @@ export function subscribeToManagedDistributors(
       const referenceId = String(
         distObj.referenceId ?? statusObj.referenceId ?? statusObj.referenceNumber ?? key,
       ).trim();
-      const distributorId = String(distObj.distributorId ?? statusObj.distributorId ?? '').trim();
+      const distributorId = String(
+        distObj.distributorId ??
+          distObj.distributor_id ??
+          statusObj.distributorId ??
+          statusObj.distributor_id ??
+          '',
+      ).trim();
       const distributorPassword = String(
         distObj.distributorPassword ??
+          distObj.distributor_password ??
           distObj.password ??
           distObj.loginPassword ??
           statusObj.distributorPassword ??
+          statusObj.distributor_password ??
           statusObj.password ??
           statusObj.loginPassword ??
           '',
